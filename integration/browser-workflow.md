@@ -18,6 +18,10 @@ Bot tools are only for an explicitly chosen bot sender.
    existing helper's split messages, exact draft readback, pending receipts,
    single submission and persistence check for the same message ID after reload.
    No global mouse, keyboard or clipboard input is used.
+   Version 0.3.2 reuses the open conversation, checks the exact new message author
+   and verifies the persisted ID. A changed optimistic ID is confirmed by another
+   reload without submitting again. Existing pending requests are inspected using
+   their original history baseline before any remaining unsubmitted parts proceed.
 4. For a draft only, use `prepare_personal_message`. It prepares the first planned
    part without submitting. Do not claim all parts are drafted or sent.
 5. Report delivery only for `persisted_after_reload` or `already_verified` and the
@@ -33,7 +37,7 @@ Bot tools are only for an explicitly chosen bot sender.
    owned Firefox after each operation and refuses a busy profile. It never kills
    another browser or switches to foreground input.
 
-If this MCP is absent, use the original Firefox helper described in SKILL.md.
-Keep the same request ID and inspect uncertain receipts before any fallback.
+If this MCP is unavailable or refuses, report the issue without switching
+transports or senders. Preserve the same request ID and inspect uncertain receipts.
 Changing the installed helper or pinned runtime invalidates the adapter manifest
 until reviewed. Do not disable that check or install an unpinned updater.

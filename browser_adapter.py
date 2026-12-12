@@ -156,13 +156,93 @@ class BrowserAdapter:
             try:
                 # The helper's progress output must not corrupt MCP's JSON stdout.
                 with redirect_stdout(sys.stderr):
-                    result = await self.sender.send(session, channel_url, composer_label, content, request_id, self.data_dir, prepare=prepare)
+                    result = await self.send_verified(session, channel_url, composer_label, content, request_id, account, prepare)
             finally:
                 self.sender.call = original_call
             ids = []
             if receipt.exists():
                 ids = [p['message_id'] for p in json.loads(receipt.read_text('utf-8'))['parts'] if 'message_id' in p]
             return {**result, 'sender':account, 'channel_url':channel_url, 'message_ids':ids}
+
+    async def history_message(self, session, url, label, part, before, account, wanted=None, require_empty=False):
+        """Find one new, exact, visibly authored message. Never touch the composer."""
+        deadline = time.monotonic() + 12
+        while True:
+            state = await self.sender.ready(session, url, label, False)
+            if require_empty and not self.sender.empty(state['editors'][0]['text']):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('delivery_unknown: composer did not clear after submission. No resend attempted.')
+                await asyncio.sleep(.15)
+                continue
+            data = json.dumps({'text':part, 'before':before})
+            rows = await self.sender.evaluate(session, '''() => {const p=''' + data + ''';return [...document.querySelectorAll('[id^="message-content-"]')].filter(e=>e.innerText===p.text&&!p.before.includes(e.id)).map(e=>{const li=e.closest('li');let header=li;for(let i=0;i<50&&header&&!header.querySelector('[id^="message-username-"]');i++)header=header.previousElementSibling;const name=header?.querySelector('[class*="username_"]')?.innerText;const avatar=header?.querySelector('img[src*="/avatars/"]')?.getAttribute('src')||'';return {id:e.id,author_name:name,author_id:avatar.match(/\\/avatars\\/(\\d+)\\//)?.[1]||null,failed:!!li?.querySelector('[aria-label*="Failed"],[aria-label*="Retry"]')};});}''')
+            if rows:
+                if len(rows) != 1 or rows[0]['failed']:
+                    raise RuntimeError('delivery_unknown: history match is ambiguous or failed. No resend attempted.')
+                row = rows[0]
+                own = row['author_id'] == account['avatar_user_id'] if account.get('avatar_user_id') else row.get('author_name') == account['display_name']
+                if not own:
+                    raise RuntimeError('delivery_unknown: history author differs from the visible sender.')
+                if wanted is not None and row['id'] != wanted:
+                    raise RuntimeError('delivery_unknown: persisted message ID changed again. No resend attempted.')
+                return row['id']
+            if time.monotonic() >= deadline:
+                raise RuntimeError('delivery_unknown: no unique matching history message. No resend attempted.')
+            await asyncio.sleep(.15)
+
+    async def send_verified(self, session, url, label, content, request_id, account, prepare=False):
+        # Reuse the already opened conversation and the reviewed input helper.
+        parts = self.sender.split_text(content)
+        path = self.data_dir / (hashlib.sha256(request_id.encode()).hexdigest() + '.json')
+        digest = hashlib.sha256((url + '\0' + content).encode()).hexdigest()
+        if path.exists():
+            receipt = json.loads(path.read_text('utf-8'))
+            if receipt['content_sha256'] != digest or len(receipt['parts']) != len(parts):
+                raise RuntimeError('The request identity already belongs to different content.')
+        else:
+            receipt = {'request_id':request_id, 'channel':url, 'content_sha256':digest,
+                       'parts':[{'status':'not_submitted'} for _ in parts]}
+        submitted = 0
+        for index, (part, record) in enumerate(zip(parts, receipt['parts'])):
+            status = record['status']
+            if status == 'persisted_after_reload':
+                continue
+            if status not in ('not_submitted', 'submission_pending'):
+                raise RuntimeError('Unknown receipt state. Inspect before recovery.')
+            if status == 'submission_pending':
+                if prepare:
+                    raise RuntimeError('delivery_unknown: this request has a pending attempt.')
+                if 'prior_message_ids' not in record:
+                    raise RuntimeError('delivery_unknown: pending receipt lacks the original history baseline.')
+                before = record['prior_message_ids']
+            else:
+                await self.sender.ready(session, url, label)
+                before = await self.sender.matching(session, part)
+                uid, mode = await self.sender.fill(session, url, label, part)
+                if prepare:
+                    return {'status':'draft_ready', 'planned_parts':len(parts), 'prepared_part':index+1, 'input_mode':mode}
+                record.update(status='submission_pending', prior_message_ids=before,
+                              text_sha256=hashlib.sha256(part.encode()).hexdigest())
+                self.sender.save_receipt(path, receipt)
+                await self.sender.call(session, 'press_key', {'uid':uid, 'key':'Enter'})
+                submitted += 1
+            # Wait for the submission to appear before navigating away from the composer.
+            optimistic_id = await self.history_message(session, url, label, part, before, account,
+                                                       require_empty=status != 'submission_pending')
+            await self.sender.call(session, 'navigate_page', {'url':url, 'wait':'interactive'})
+            await self.sender.ready(session, url, label, False)
+            await identity(self.sender, session, account['username'])
+            message_id = await self.history_message(session, url, label, part, before, account)
+            if message_id != optimistic_id:
+                # Discord replaced its optimistic ID. Confirm the new ID through another reload.
+                await self.sender.call(session, 'navigate_page', {'url':url, 'wait':'interactive'})
+                await self.sender.ready(session, url, label, False)
+                await identity(self.sender, session, account['username'])
+                await self.history_message(session, url, label, part, before, account, message_id)
+            record.update(status='persisted_after_reload', message_id=message_id)
+            self.sender.save_receipt(path, receipt)
+        return {'status':'persisted_after_reload' if submitted else 'already_verified',
+                'parts':len(parts), 'submitted_now':submitted}
 
     async def verify_delivery(self, channel_url, composer_label, expected_sender, content, request_id):
         """Inspect an existing pending receipt using visible history only. Never submit."""
