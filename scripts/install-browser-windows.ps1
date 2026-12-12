@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)][string]$PythonExe,
-    [string]$InstallDir = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Codex\tools\mcp\discord-personal-browser-0.3.2'),
+    [string]$InstallDir = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Codex\tools\mcp\discord-personal-browser-0.3.3'),
     [string]$PreviousInstallDir,
     [string]$CodexHome = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' })
 )

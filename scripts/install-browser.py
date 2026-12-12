@@ -56,7 +56,7 @@ or evade an uncertain delivery receipt through another transport.
     digest = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
     files = [dest/'browser_adapter.py', dest/'launch-browser.py', dest/'LICENSE', helper, Path(sys.executable).resolve()]
     data_dir = Path(args.data_dir).resolve()
-    manifest = {'version':'0.3.2', 'files':[{'path':str(p),'sha256':digest(p)} for p in files], 'helper':str(helper), 'helper_sha256':helper_hash, 'data_dir':str(data_dir), 'mcp_version':version('mcp')}
+    manifest = {'version':'0.3.3', 'files':[{'path':str(p),'sha256':digest(p)} for p in files], 'helper':str(helper), 'helper_sha256':helper_hash, 'data_dir':str(data_dir), 'mcp_version':version('mcp')}
     (dest/'manifest.json').write_text(json.dumps(manifest, indent=2), 'utf-8')
     # TOML literal strings are used only for reviewed paths, never credentials.
     paths = [str(Path(sys.executable).resolve()), str(dest/'launch-browser.py')]
@@ -83,7 +83,7 @@ or evade an uncertain delivery receipt through another transport.
     shutil.copyfile(source/'integration/browser-workflow.md', references/'browser-workflow.md')
     config_file.write_text(new_config, 'utf-8')
     entry.write_text(updated, 'utf-8')
-    print(json.dumps({'status':'installed', 'mcp':'discord_personal', 'version':'0.3.2', 'mcp_sdk':manifest['mcp_version'], 'helper_unchanged':digest(helper)==helper_hash, 'messages_sent':0}))
+    print(json.dumps({'status':'installed', 'mcp':'discord_personal', 'version':'0.3.3', 'mcp_sdk':manifest['mcp_version'], 'helper_unchanged':digest(helper)==helper_hash, 'messages_sent':0}))
 
 
 if __name__ == '__main__':

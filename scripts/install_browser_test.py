@@ -37,7 +37,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(after['mcp_servers']['discord_personal']['timeout'], 120)
             self.assertEqual((skill/'SKILL.md').read_text('utf-8'), skill_text)
             manifest = json.loads((root/'candidate/manifest.json').read_text('utf-8'))
-            self.assertEqual(manifest['version'], '0.3.2')
+            self.assertEqual(manifest['version'], '0.3.3')
             self.assertIn('launch-browser.py', [Path(row['path']).name for row in manifest['files']])
             for row in manifest['files']:
                 self.assertEqual(hashlib.sha256(Path(row['path']).read_bytes()).hexdigest(), row['sha256'])
