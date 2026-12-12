@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 import unicodedata
@@ -47,6 +48,29 @@ async def identity(sender, session, expected=None):
     return account
 
 
+def idle_profile(cfg):
+    """Use explicit UTF-8 on both sides of the Windows process-list pipe."""
+    argv = cfg.get('args', [])
+    if '--profile-path' not in argv or argv.index('--profile-path') + 1 >= len(argv):
+        raise RuntimeError('The registration has no dedicated profile.')
+    profile = str(Path(argv[argv.index('--profile-path') + 1]).resolve())
+    if Path(profile).name != 'codex-mcp-profile':
+        raise RuntimeError('Refusing a profile other than codex-mcp-profile.')
+    if os.name == 'nt':
+        script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); @(Get-CimInstance Win32_Process -Filter \"Name='firefox.exe'\" | Select-Object -ExpandProperty CommandLine) | ConvertTo-Json -Compress"
+        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+                                capture_output=True, encoding='utf-8', timeout=10)
+        if result.returncode:
+            raise RuntimeError('Cannot inspect whether the dedicated profile is already in use.')
+        commands = json.loads(result.stdout or '[]')
+        if isinstance(commands, str):
+            commands = [commands]
+        if not isinstance(commands, list) or any(c is not None and not isinstance(c, str) for c in commands):
+            raise RuntimeError('Unrecognized process-list response. No browser was started.')
+        if any(profile.casefold() in (command or '').casefold() for command in commands):
+            raise RuntimeError('profile_busy: other sessions were left untouched.')
+
+
 class BrowserAdapter:
     def __init__(self, sender, data_dir):
         self.sender = sender
@@ -67,7 +91,7 @@ class BrowserAdapter:
             cfg = self.sender.config()['mcp_servers']['firefox_existing']
             if '--headless' not in cfg.get('args', []):
                 raise RuntimeError('The registered dedicated Firefox must use background headless mode.')
-            self.sender.idle_profile(cfg)
+            idle_profile(cfg)
             async def decline(context, params):
                 return ElicitResult(action='decline')
             params = StdioServerParameters(command=cfg['command'], args=cfg.get('args', []), env={**os.environ, **cfg.get('env', {})}, cwd=cfg.get('cwd'))

@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 spec=importlib.util.spec_from_file_location('adapter', Path(__file__).resolve().parents[1]/'browser_adapter.py')
 adapter=importlib.util.module_from_spec(spec)
@@ -220,6 +221,19 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         path.write_text("raise RuntimeError('must not import')")
         with patch.dict(os.environ,{'DISCORD_BROWSER_HELPER':str(path),'DISCORD_BROWSER_HELPER_SHA256':'0'*64}):
             with self.assertRaisesRegex(RuntimeError,'helper changed'):adapter.load_sender()
+    def test_windows_profile_check_uses_utf8_and_preserves_busy_browser(self):
+        cfg={'args':['--profile-path',str(Path(self.temp.name)/'codex-mcp-profile')]}
+        command='firefox.exe --profile-path '+cfg['args'][1]+' Žluťoučký'
+        result=SimpleNamespace(returncode=0,stdout=json.dumps([command],ensure_ascii=False))
+        with patch.object(adapter.subprocess,'run',return_value=result) as run:
+            with self.assertRaisesRegex(RuntimeError,'profile_busy'):adapter.idle_profile(cfg)
+        self.assertEqual(run.call_args.kwargs['encoding'],'utf-8')
+        self.assertIn('[Console]::OutputEncoding',run.call_args.args[0][-1])
+    def test_failed_or_malformed_process_check_stops_before_browser_start(self):
+        cfg={'args':['--profile-path',str(Path(self.temp.name)/'codex-mcp-profile')]}
+        for result in (SimpleNamespace(returncode=1,stdout=''),SimpleNamespace(returncode=0,stdout='{}')):
+            with patch.object(adapter.subprocess,'run',return_value=result):
+                with self.assertRaises(RuntimeError):adapter.idle_profile(cfg)
 
 
 if __name__=='__main__':unittest.main()
