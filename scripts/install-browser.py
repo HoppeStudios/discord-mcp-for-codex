@@ -26,7 +26,8 @@ def install(args):
     helper = skill / 'scripts/send_discord_message.py'
     helper_hash = hashlib.sha256(helper.read_bytes()).hexdigest()
     marker_start, marker_end = '<!-- discord-bot-mcp:begin -->', '<!-- discord-bot-mcp:end -->'
-    if text.count(marker_start) != 1 or text.count(marker_end) != 1:
+    legacy_routing = marker_start in text or marker_end in text
+    if legacy_routing and (text.count(marker_start) != 1 or text.count(marker_end) != 1):
         raise RuntimeError('Skill routing differs from the reviewed version. Inspect before editing.')
     routing = '''<!-- discord-bot-mcp:begin -->
 ## Sender selection
@@ -35,23 +36,27 @@ Use the personal account by default. Prefer the registered `discord_personal`
 MCP and read [the personal browser workflow](references/browser-workflow.md).
 It operates the ordinary Discord web UI through the dedicated Firefox profile.
 It is not an official personal account API and never reads account tokens.
-Keep the Firefox helper below as a fallback when the adapter is unavailable.
+If the adapter is unavailable, report the issue without switching transports.
 Use `discord_bot` only when the user explicitly chooses a bot sender, following
 [the bot workflow](references/bot-workflow.md). Never silently switch identities
 or evade an uncertain delivery receipt through another transport.
 <!-- discord-bot-mcp:end -->'''
-    start = text.index(marker_start)
-    end = text.index(marker_end) + len(marker_end)
-    updated = text[:start] + routing + text[end:]
-    import re
-    updated = re.sub(r'(?m)^description: [^\r\n]*', 'description: Send or prepare user-requested Discord messages from the personal account through the dedicated Firefox browser MCP adapter by default. Use bot MCP only when explicitly chosen. Split long text and verify exact delivery without duplicates.', updated, count=1)
+    updated = text
+    if legacy_routing:
+        start = text.index(marker_start)
+        end = text.index(marker_end) + len(marker_end)
+        updated = text[:start] + routing + text[end:]
+    elif 'discord_personal' not in text:
+        raise RuntimeError('The installed skill does not describe the personal adapter. Review routing before installing.')
+    if dest.exists() and any(dest.iterdir()):
+        raise RuntimeError('Use a new empty installation directory. Active payloads must not be overwritten.')
     dest.mkdir(parents=True, exist_ok=True)
     for name, origin in [('browser_adapter.py', source/'browser_adapter.py'), ('launch-browser.py', source/'scripts/launch-browser.py'), ('LICENSE', source/'LICENSE')]:
         shutil.copyfile(origin, dest/name)
     digest = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    files = [dest/'browser_adapter.py', dest/'LICENSE', helper, Path(sys.executable).resolve()]
+    files = [dest/'browser_adapter.py', dest/'launch-browser.py', dest/'LICENSE', helper, Path(sys.executable).resolve()]
     data_dir = Path(args.data_dir).resolve()
-    manifest = {'version':'0.3.1', 'files':[{'path':str(p),'sha256':digest(p)} for p in files], 'helper':str(helper), 'helper_sha256':helper_hash, 'data_dir':str(data_dir), 'mcp_version':version('mcp')}
+    manifest = {'version':'0.3.2', 'files':[{'path':str(p),'sha256':digest(p)} for p in files], 'helper':str(helper), 'helper_sha256':helper_hash, 'data_dir':str(data_dir), 'mcp_version':version('mcp')}
     (dest/'manifest.json').write_text(json.dumps(manifest, indent=2), 'utf-8')
     # TOML literal strings are used only for reviewed paths, never credentials.
     paths = [str(Path(sys.executable).resolve()), str(dest/'launch-browser.py')]
@@ -78,7 +83,7 @@ or evade an uncertain delivery receipt through another transport.
     shutil.copyfile(source/'integration/browser-workflow.md', references/'browser-workflow.md')
     config_file.write_text(new_config, 'utf-8')
     entry.write_text(updated, 'utf-8')
-    print(json.dumps({'status':'installed', 'mcp':'discord_personal', 'version':'0.3.1', 'mcp_sdk':manifest['mcp_version'], 'helper_unchanged':digest(helper)==helper_hash, 'messages_sent':0}))
+    print(json.dumps({'status':'installed', 'mcp':'discord_personal', 'version':'0.3.2', 'mcp_sdk':manifest['mcp_version'], 'helper_unchanged':digest(helper)==helper_hash, 'messages_sent':0}))
 
 
 if __name__ == '__main__':

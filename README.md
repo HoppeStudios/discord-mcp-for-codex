@@ -69,6 +69,14 @@ one exact visible history match by the expected author and a second reload of
 the same message ID. It never submits and stops on ambiguity. This also handles
 an optimistic UI message ID being replaced before persistence verification.
 
+Browser adapter 0.3.2 reuses the already opened conversation instead of opening
+it again inside the input helper. Sending verifies one exact new message and its
+visible author, then reloads history. If Discord replaces an optimistic message
+ID, the adapter confirms the replacement through one additional reload rather
+than waiting for the obsolete ID. Normal sends need one history reload. Pending
+requests can reconcile their original history baseline without another Enter.
+Missing, failed or ambiguous history remains unknown and never triggers a resend.
+
 The helper remains installed once in the existing skill. Its source is not copied
 into this public fork. See [the personal workflow](integration/browser-workflow.md).
 

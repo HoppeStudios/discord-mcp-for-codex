@@ -27,6 +27,9 @@ class Sender:
         self.after_reload=False
         self.received=None
         self.loading_once=False
+        self.navigations=0
+        self.history_after_reload=None
+        self.fail_enter=False
         self.history_rows=[{'id':'fixture-message-id','author_name':'Fixture','author_id':None,'failed':False}]
     def validate_url(self,url):
         if url!=URL: raise ValueError('Use one exact Discord conversation URL.')
@@ -36,7 +39,14 @@ class Sender:
     def empty(self,text):return not text.strip()
     async def call(self,session,name,args):
         if name=='new_page':self.url=args['url']
-        if name=='press_key' and args['key']=='Enter':self.submits+=1
+        if name=='navigate_page':
+            self.after_reload=True
+            self.navigations+=1
+            if self.history_after_reload is not None:self.history_rows=self.history_after_reload
+        if name=='press_key' and args['key']=='Enter':
+            self.submits+=1
+            self.draft=''
+            if self.fail_enter:raise RuntimeError('transport disconnected after Enter')
         return ''
     async def evaluate(self,session,function):
         if function==adapter.IDENTITY:
@@ -45,10 +55,23 @@ class Sender:
                 return {'url':self.url,'login':False,'accounts':[{}]}
             return {'url':self.url,'login':False,'accounts':[{'username':self.username,'display_name':'Fixture'}]}
         if function==self.STATE:return {'url':self.url,'editors':[{'label':'Message @Fixture','text':self.draft}]}
-        if 'author_id:avatar.match' in function:return self.history_rows
+        if 'author_id:avatar.match' in function:
+            params=json.loads(function.split('const p=',1)[1].split(';return',1)[0])
+            return [r for r in self.history_rows if r['id'] not in params['before'] and (not params.get('id') or r['id']==params['id'])]
         return [{'url':URL,'name':'Fixture','label':'Fixture (direct message)'}]
     async def ready(self,*args):
         if args[2]!='Message @Fixture':raise ValueError('Wrong recipient')
+        if len(args)<4 or args[3]:
+            if self.draft:raise RuntimeError('draft_present')
+        return {'editors':[{'text':self.draft}]}
+    async def matching(self,session,part):
+        if self.pending:raise RuntimeError('delivery_unknown')
+        return []
+    async def fill(self,session,url,label,content):
+        self.received=content
+        self.draft=content
+        if self.switch_before_enter:self.username='other_user'
+        return 'fixture-textbox', 'fixture-input'
     def save_receipt(self,path,receipt):path.write_text(json.dumps(receipt),'utf-8')
     async def send(self,session,url,label,content,request_id,root,prepare=False):
         self.received=content
@@ -161,6 +184,37 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
     async def test_unsubmitted_part_cannot_be_marked_delivered(self):
         await self.pending_receipt('not_submitted')
         with self.assertRaisesRegex(RuntimeError,'unsubmitted'):await self.verify()
+    async def test_optimistic_id_replaced_without_timeout_or_resend(self):
+        self.sender.history_after_reload=[dict(self.sender.history_rows[0],id='persisted-id')]
+        result=await self.send()
+        self.assertEqual(result['message_ids'],['persisted-id'])
+        self.assertEqual(self.sender.submits,1)
+        self.assertEqual(self.sender.navigations,2)
+    async def test_normal_send_reuses_open_page_and_needs_one_reload(self):
+        await self.send()
+        self.assertEqual(self.sender.navigations,1)
+    async def test_send_refuses_ambiguous_history_after_one_submission(self):
+        self.sender.history_rows*=2
+        with self.assertRaisesRegex(RuntimeError,'ambiguous'):await self.send()
+        self.assertEqual(self.sender.submits,1)
+        key=hashlib.sha256(b'stable-operation').hexdigest()
+        receipt=json.loads((Path(self.temp.name)/(key+'.json')).read_text())
+        self.assertEqual(receipt['parts'][0]['status'],'submission_pending')
+    async def test_send_refuses_wrong_history_author(self):
+        self.sender.history_rows[0]['author_name']='Someone else'
+        with self.assertRaisesRegex(RuntimeError,'author'):await self.send()
+        self.assertEqual(self.sender.submits,1)
+    async def test_pending_send_reconciles_history_without_enter(self):
+        await self.pending_receipt()
+        result=await self.send()
+        self.assertEqual(result['message_ids'],['fixture-message-id'])
+        self.assertEqual(self.sender.submits,0)
+    async def test_enter_failure_keeps_receipt_and_does_not_repeat_input(self):
+        self.sender.fail_enter=True
+        with self.assertRaisesRegex(RuntimeError,'disconnected'):await self.send()
+        result=await self.send()
+        self.assertEqual(result['message_ids'],['fixture-message-id'])
+        self.assertEqual(self.sender.submits,1)
     def test_changed_helper_hash_refuses_import(self):
         path=Path(self.temp.name)/'helper.py'
         path.write_text("raise RuntimeError('must not import')")
