@@ -1,0 +1,373 @@
+"""Local synthetic UI fixtures only. No Discord process, network or live sends."""
+import asyncio
+import contextlib
+import copy
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from desktop_adapter import DesktopAdapter, empty, parse_snapshot, valid_route, exclusive, execute, checkpoint
+
+URL = 'https://discord.com/channels/@me/123456789012345678'
+OTHER = 'https://discord.com/channels/@me/234567890123456789'
+LABEL = 'Message @Recipient'
+ARGS = (URL, LABEL, 'owner.test', 'Ahoj! 🙂', 'fixture-1')
+
+
+def row(name='', kind='GroupControl', parent=None, aid='', cls='', control=None):
+    return {'name':name, 'type':kind, 'parent':parent, 'id':aid, 'class':cls, 'control':control or name}
+
+
+class FakeUI:
+    def __init__(self):
+        self.draft = ''
+        self.sent = 0
+        self.writes = 0
+        self.sender = 'owner.test'
+        self.url = URL
+        self.label = LABEL
+        self.snapshots = 0
+        self.change_at = None
+        self.messages = []
+        self.nodes = [row('form', cls='form_hash'), row(LABEL, 'EditControl', 0, cls='slateTextArea_hash', control='editor'), row('Send Message', 'ButtonControl', 0, control='send')]
+        self.expose_send = True
+        self.show_message = True
+        self.send_enabled = True
+        self.submit_method = None
+
+    def context(self):
+        return contextlib.nullcontext()
+
+    def connect(self):
+        pass
+
+    def assert_current(self, state):
+        if self.url != state['channel_url'] or self.sender != state['sender']['username']:
+            raise RuntimeError('conversation_changed: operation stopped.')
+
+    def snapshot(self):
+        self.snapshots += 1
+        if self.change_at == self.snapshots:
+            self.url = OTHER
+        nodes = self.nodes if self.expose_send else self.nodes[:2]
+        return {'sender':{'username':self.sender}, 'channel_url':self.url,
+                'editors':[nodes[1]], 'links':[], 'nodes':nodes, 'messages':copy.deepcopy(self.messages)}
+
+    def value(self, control):
+        return self.draft
+
+    def type_text(self, control, content, state):
+        self.set_value(control,content)
+
+    def enabled(self, control):
+        return self.send_enabled
+
+    def submit_enter(self, control, content, state):
+        self.submit_method = 'enter'
+        self.invoke('send')
+
+    def set_value(self, control, content):
+        self.writes += 1
+        self.draft = content
+
+    def invoke(self, control):
+        assert control == 'send'
+        self.sent += 1
+        if self.show_message:
+            self.messages.append({'id':str((int(time.time()*1000) - 1420070400000) << 22), 'content':self.draft, 'author_display':'Owner'})
+        self.draft = ''
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.ui = FakeUI()
+        self.adapter = DesktopAdapter(self.ui, self.temp.name, lambda _: contextlib.nullcontext())
+
+    def test_identity_no_write(self):
+        self.assertFalse(self.adapter.personal_identity()['browser_required'])
+        self.assertEqual(self.ui.writes, 0)
+
+    def test_read_limit(self):
+        self.ui.messages = [{'id':str(i), 'content':str(i)} for i in range(70)]
+        self.assertEqual(len(self.adapter.read_messages(URL, 'owner.test', 60)['messages']), 60)
+        for limit in [0, 101, True]:
+            with self.assertRaises(ValueError):
+                self.adapter.read_messages(URL, 'owner.test', limit)
+
+    def test_read_without_writable_editor(self):
+        self.ui.nodes = [self.ui.nodes[0]]
+        with patch.object(self.ui,'snapshot',return_value={'sender':{'username':self.ui.sender},'channel_url':URL,'editors':[], 'links':[], 'messages':[], 'nodes':self.ui.nodes}):
+            result = self.adapter.read_messages(URL,'owner.test')
+        self.assertIsNone(result['composer_label'])
+        self.assertIsNone(result['draft_present'])
+        self.assertEqual(self.ui.writes,0)
+
+    def test_sender_mismatch(self):
+        self.ui.sender = 'other.user'
+        with self.assertRaisesRegex(RuntimeError, 'sender_mismatch'):
+            self.adapter.deliver(*ARGS)
+        self.assertEqual(self.ui.writes, 0)
+
+    def test_recipient_not_exposed(self):
+        self.ui.url = OTHER
+        with self.assertRaisesRegex(RuntimeError, 'channel_not_exposed'):
+            self.adapter.deliver(*ARGS)
+        self.assertEqual(self.ui.writes, 0)
+
+    def test_composer_mismatch(self):
+        self.ui.nodes[1]['name'] = 'Message @Somebody else'
+        with self.assertRaisesRegex(RuntimeError, 'composer_mismatch'):
+            self.adapter.deliver(*ARGS)
+        self.assertEqual(self.ui.writes, 0)
+
+    def test_existing_draft_preserved(self):
+        self.ui.draft = 'unsaved user draft'
+        with self.assertRaisesRegex(RuntimeError, 'draft_present'):
+            self.adapter.deliver(*ARGS)
+        self.assertEqual(self.ui.draft, 'unsaved user draft')
+        self.assertEqual(self.ui.sent, 0)
+
+    def test_prepare_does_not_send(self):
+        self.assertEqual(self.adapter.deliver(*ARGS, prepare=True)['status'], 'prepared_not_sent')
+        self.assertEqual(self.ui.draft, ARGS[3])
+        self.assertEqual(self.ui.sent, 0)
+
+    def test_explicit_button_missing_does_not_type(self):
+        self.ui.expose_send = False
+        with self.assertRaisesRegex(RuntimeError, 'send_control_unavailable'):
+            self.adapter.deliver(*ARGS, submit_method='button')
+        self.assertEqual(self.ui.writes, 0)
+        self.assertEqual(self.ui.sent, 0)
+
+    def test_observation_and_repeat_never_resends(self):
+        first = self.adapter.deliver(*ARGS)
+        second = self.adapter.deliver(*ARGS)
+        self.assertEqual(first['status'], 'observed_in_desktop_ui')
+        self.assertEqual(first['message_id'], second['message_id'])
+        self.assertIn('not proven', first['evidence'])
+        self.assertEqual(self.ui.sent, 1)
+
+    def test_pending_does_not_resend(self):
+        self.ui.show_message = False
+        with patch('desktop_adapter.time.sleep'):
+            self.assertEqual(self.adapter.deliver(*ARGS)['status'], 'delivery_unknown')
+        self.assertEqual(self.adapter.deliver(*ARGS)['status'], 'delivery_unknown')
+        self.assertEqual(self.ui.sent, 1)
+
+    def test_verify_missing_never_submits(self):
+        with self.assertRaisesRegex(RuntimeError, 'receipt_missing'):
+            self.adapter.deliver(*ARGS, verify=True)
+        self.assertEqual(self.ui.writes, 0)
+
+    def test_changed_request_rejected(self):
+        self.adapter.deliver(*ARGS)
+        other = list(ARGS)
+        other[3] = 'different'
+        with self.assertRaisesRegex(RuntimeError, 'request_conflict'):
+            self.adapter.deliver(*other)
+        self.assertEqual(self.ui.sent, 1)
+
+    def test_legacy_and_empty_receipts_stop(self):
+        for legacy in [{}, {'status':'pending'}]:
+            self.adapter.receipt_path(ARGS[-1]).write_text(json.dumps(legacy), 'utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'request_conflict'):
+                self.adapter.deliver(*ARGS)
+        self.assertEqual(self.ui.writes, 0)
+
+    def test_change_after_draft_stops_submission(self):
+        self.ui.change_at = 2
+        with self.assertRaisesRegex(RuntimeError, 'conversation_changed'):
+            self.adapter.deliver(*ARGS)
+        self.assertEqual(self.ui.sent, 0)
+
+    def test_change_after_pending_leaves_receipt(self):
+        self.ui.change_at = 3
+        with self.assertRaisesRegex(RuntimeError, 'conversation_changed'):
+            self.adapter.deliver(*ARGS)
+        receipt = json.loads(self.adapter.receipt_path(ARGS[-1]).read_text('utf-8'))
+        self.assertEqual(receipt['status'], 'pending')
+        self.assertEqual(self.ui.sent, 0)
+
+    def test_ambiguous_observation_stays_unknown(self):
+        self.ui.show_message = False
+        with patch('desktop_adapter.time.sleep'):
+            self.adapter.deliver(*ARGS)
+        self.ui.messages = [{'id':str(i), 'content':ARGS[3]} for i in [3, 4]]
+        self.assertEqual(self.adapter.deliver(*ARGS, verify=True)['status'], 'delivery_unknown')
+        self.assertEqual(self.ui.sent, 1)
+
+    def test_invalid_inputs_before_ui(self):
+        for index, value in [(0, 'https://evil.test/channels/@me/123456789012345678'), (4, '../bad'), (3, '🙂'*901), (3, '@everyone hi'), (3, '<@123456789012345678>'), (3, '')]:
+            args = list(ARGS)
+            args[index] = value
+            with self.assertRaises(ValueError):
+                self.adapter.deliver(*args)
+        self.assertEqual(self.ui.snapshots, 0)
+
+    def test_invoke_failure_leaves_pending(self):
+        with patch.object(self.ui, 'invoke', side_effect=RuntimeError('invoke failed')):
+            with self.assertRaisesRegex(RuntimeError, 'invoke failed'):
+                self.adapter.deliver(*ARGS)
+        self.assertEqual(self.adapter.deliver(*ARGS)['status'], 'delivery_unknown')
+        self.assertEqual(self.ui.sent, 0)
+
+
+    def test_trailing_newline_mismatch_stops(self):
+        original = self.ui.set_value
+        def changed(control, text):
+            original(control, text + '\n')
+        with patch.object(self.ui, 'set_value', side_effect=changed):
+            with self.assertRaisesRegex(RuntimeError, 'draft_unconfirmed'):
+                self.adapter.deliver(*ARGS)
+        self.assertEqual(self.ui.sent, 0)
+
+    def test_unrelated_send_outside_form_is_not_used(self):
+        self.ui.nodes[0]['class'] = 'unrelated_container'
+        with self.assertRaisesRegex(RuntimeError, 'send_control_unavailable'):
+            self.adapter.deliver(*ARGS, submit_method='button')
+        self.assertEqual(self.ui.writes, 0)
+
+    def test_older_newly_loaded_message_is_not_evidence(self):
+        self.ui.show_message = False
+        with patch('desktop_adapter.time.sleep'):
+            self.adapter.deliver(*ARGS)
+        self.ui.messages = [{'id':'345678901234567890', 'content':ARGS[3]}]
+        self.assertEqual(self.adapter.deliver(*ARGS, verify=True)['status'], 'delivery_unknown')
+
+
+    def test_auto_without_button_uses_enter(self):
+        self.ui.expose_send = False
+        self.assertEqual(self.adapter.deliver(*ARGS)['submit_method'],'enter')
+        self.assertEqual(self.ui.sent,1)
+
+    def test_explicit_enter_with_button(self):
+        self.assertEqual(self.adapter.deliver(*ARGS,submit_method='enter')['submit_method'],'enter')
+        self.assertEqual(self.ui.submit_method,'enter')
+
+    def test_shadow_text_with_disabled_button_is_not_submitted(self):
+        self.ui.send_enabled = False
+        with self.assertRaisesRegex(RuntimeError,'editor_model_unconfirmed'):
+            self.adapter.deliver(*ARGS)
+        self.assertEqual(self.ui.sent,0)
+
+    def test_nonexecution_recovery_preserves_original_attempt(self):
+        self.ui.show_message = False
+        with patch('desktop_adapter.time.sleep'):
+            self.adapter.deliver(*ARGS)
+        before=json.loads(self.adapter.receipt_path(ARGS[-1]).read_text('utf-8'))
+        self.assertEqual(self.adapter.resolve_non_submission(*ARGS,-2147220992)['status'],'not_submitted')
+        self.ui.show_message = True
+        self.assertEqual(self.adapter.deliver(*ARGS)['status'],'observed_in_desktop_ui')
+        after=json.loads(self.adapter.receipt_path(ARGS[-1]).read_text('utf-8'))
+        self.assertEqual(after['prior_attempts'][0]['baseline'],before['baseline'])
+        self.assertEqual(after['prior_attempts'][0]['failure_hresult'],-2147220992)
+
+    def test_unknown_error_cannot_be_recovered_as_nonexecution(self):
+        with self.assertRaises(ValueError):
+            self.adapter.resolve_non_submission(*ARGS,-1)
+        self.assertEqual(self.ui.sent,0)
+
+
+class ParserTests(unittest.TestCase):
+    def fixture(self):
+        return [row('User status and settings'), row(parent=0, cls='subtext_hash'),
+                row('owner.test', 'TextControl', 1), row('form', cls='form_hash'),
+                row(LABEL, 'EditControl', 3, cls='slateTextArea_hash'),
+                row('Owner 12:00 hello', 'ListItemControl', aid='chat-messages-123456789012345678-345678901234567890'),
+                row(parent=5, aid='message-content-345678901234567890'), row('hello', 'TextControl', 6),
+                row('Owner', 'TextControl', 5, cls='username_hash')]
+
+    def test_parses_sender_editor_message(self):
+        state = parse_snapshot(self.fixture(), URL, FakeUI())
+        self.assertEqual(state['sender']['username'], 'owner.test')
+        self.assertEqual(state['messages'][0]['content'], 'hello')
+        self.assertEqual(state['messages'][0]['author_display'], 'Owner')
+
+    def test_leaf_message_content_is_read(self):
+        nodes = self.fixture()
+        nodes[6]['type'] = 'TextControl'
+        nodes[6]['name'] = 'leaf text'
+        nodes.pop(8)
+        nodes.pop(7)
+        self.assertEqual(parse_snapshot(nodes, URL, FakeUI())['messages'][0]['content'], 'leaf text')
+
+    def test_display_name_never_used_as_username(self):
+        nodes = self.fixture()
+        nodes[1]['class'] = 'displayName_hash'
+        with self.assertRaisesRegex(RuntimeError, 'sender_unavailable'):
+            parse_snapshot(nodes, URL, FakeUI())
+
+    def test_ambiguous_username_stops(self):
+        nodes = self.fixture() + [row('other.user', 'TextControl', 1)]
+        with self.assertRaisesRegex(RuntimeError, 'sender_unavailable'):
+            parse_snapshot(nodes, URL, FakeUI())
+
+    def test_message_scoped_to_route(self):
+        state = parse_snapshot(self.fixture(), OTHER, FakeUI())
+        self.assertEqual(state['messages'], [])
+
+    def test_invisible_empty_marker(self):
+        self.assertTrue(empty('\ufeff\n'))
+        self.assertFalse(empty('text'))
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'Windows byte-range lock')
+class LockTests(unittest.TestCase):
+    def test_os_lock_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for _ in range(2):
+                with exclusive(Path(directory), timeout=.2):
+                    self.assertTrue((Path(directory)/'desktop-operation.lock').exists())
+
+
+class AsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_worker_does_not_block_loop(self):
+        entered = threading.Event()
+        release = threading.Event()
+        def work():
+            entered.set()
+            release.wait(2)
+            return 42
+        task = asyncio.create_task(execute(work))
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.01)
+        self.assertTrue(entered.is_set())
+        self.assertFalse(task.done())
+        release.set()
+        self.assertEqual(await task, 42)
+
+    async def test_cancel_stops_next_mutation(self):
+        entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
+        mutated = []
+        def work():
+            entered.set()
+            release.wait(2)
+            try:
+                checkpoint()
+                mutated.append(True)
+            finally:
+                stopped.set()
+        task = asyncio.create_task(execute(work))
+        while not entered.is_set():
+            await asyncio.sleep(.01)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        release.set()
+        while not stopped.is_set():
+            await asyncio.sleep(.01)
+        self.assertEqual(mutated, [])
+
+
+if __name__ == '__main__':
+    unittest.main()
