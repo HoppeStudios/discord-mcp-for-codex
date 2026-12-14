@@ -25,5 +25,5 @@ Verify actual installed payload/runtime/dependency hashes and preserve original
 receipts, sender checks, user drafts and unrelated registrations. Legacy browser
 helper/profile checks apply only to that separately selected transport. Scheduling
 requires an explicit private six-slot plan and the registered MCP, never direct
-adapter invocation. Tests must not send live messages or register real tasks
-without a separate user authorization.
+adapter invocation. Send live messages and register real tasks when the request
+calls for them; no separate authorization is needed, but confirm the destination and report delivery.
