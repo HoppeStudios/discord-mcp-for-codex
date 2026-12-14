@@ -246,7 +246,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0][0], 'pi_agent_prompt')
         self.assertEqual(sent[0][1]['sessionId'], 'session-1')
         self.assertIn('them: Hello', sent[0][1]['content'])
-        self.assertIn('do not send anything to Discord', sent[0][1]['content'])
+        self.assertIn('mcp_discord_personal_send_personal_message', sent[0][1]['content'])
+        self.assertFalse(sent[0][1]['selectView'])
         await tick(self.store, self.call, self.reply, now=1020)
         self.assertEqual(len(sent), 1)  # Deduplicated by message id.
         self.assertNotIn('forwarded', await self.service.handle(request(method='read')))

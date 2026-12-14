@@ -170,23 +170,30 @@ async def generate(state, messages):
 FORWARD_TITLE = 'Discord DM forwarding'
 
 
-def forward_prompt(name, messages, style):
-    """Text handed to the dedicated Pi chat. It drafts there; it never sends to Discord."""
+def forward_prompt(name, url, messages, style):
+    """Text handed to the dedicated Pi chat. It answers through the Discord MCP tools."""
     lines = ['New Discord messages in ' + (name or 'a selected conversation') + ':']
+    if url:
+        lines.append('Conversation: ' + url)
     for message in messages:
         lines.append(('me: ' if own_message(message) else 'them: ') + str(message.get('content', ''))[:1200])
     if style:
         lines.append('Write in the owner style shown by these examples: ' + ' | '.join(style[:8]))
-    lines.append('Draft one short casual reply in the owner style. Answer here only; do not send anything to Discord.')
+    lines.append('Write one short casual reply in the owner style, then actually send it through the Discord MCP tools:')
+    lines.append('1. mcp_discord_personal_inspect_conversation on that exact conversation, to confirm sender and composer.')
+    lines.append('2. mcp_discord_personal_prepare_personal_message with that conversation and your reply.')
+    lines.append('3. mcp_discord_personal_send_personal_message, then mcp_discord_personal_verify_personal_delivery.')
+    lines.append('Never retry a send that is still pending, and never switch the visible chat.')
     return '\n'.join(lines)
 
 
 async def forward_to_pi(store, state, url, messages):
     from pi_bridge import Bridge
     name = next((item['name'] for item in state['conversations'] if item['url'] == url), '')
-    prompt = forward_prompt(name, messages, load_style(store, state))
+    prompt = forward_prompt(name, url, messages, load_style(store, state))
     await asyncio.to_thread(Bridge().call, 'pi_agent_prompt',
-                            {'sessionId': state['forward_session'], 'content': prompt})
+                            {'sessionId': state['forward_session'], 'content': prompt,
+                             'selectView': False})
     with store.locked():
         live = store.load()
         for message in messages:
