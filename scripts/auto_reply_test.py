@@ -404,14 +404,14 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await tick(self.store, self.call, stop_reply, now=1010), 'stopped')
         self.assertFalse(any(name == 'send_personal_message' for name, _ in self.calls))
 
-    async def test_existing_draft_stops_send(self):
+    async def test_existing_draft_is_preserved_and_send_continues(self):
         self.ready_state()
         await tick(self.store, self.call, self.reply, now=1000, initialize=True)
         self.messages.append(message(1))
         self.draft = True
-        with self.assertRaisesRegex(ValueError, 'conversation_or_draft_changed'):
-            await tick(self.store, self.call, self.reply, now=1010)
-        self.assertFalse(any(name == 'send_personal_message' for name, _ in self.calls))
+        await tick(self.store, self.call, self.reply, now=1010)
+        sent = [args for name, args in self.calls if name == 'send_personal_message']
+        self.assertTrue(sent and sent[0]['preserve_draft'] is True)
 
     async def test_own_messages_are_ignored(self):
         self.ready_state()

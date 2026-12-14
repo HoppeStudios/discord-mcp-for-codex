@@ -5,12 +5,22 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import time
 import urllib.request
 from urllib.parse import urlsplit
 
 from auto_reply_runtime import file_lock
+
+def preserve_draft(text, request_id):
+    """Keep a pre-existing draft in a new Notepad window before the composer is cleared."""
+    directory = Path(os.environ['LOCALAPPDATA']) / 'CodexDiscord' / 'fast_requests' / 'auto-replies' / 'drafts'
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (request_id + '.txt')
+    path.write_text(text or '', encoding='utf-8')
+    subprocess.Popen(['notepad.exe', str(path)])
+    return path
 
 APP_ID = 'org.hoppestudios.discord'
 ROUTE = re.compile(r'https://discord\.com/channels/(?:@me|[0-9]{10,22})/[0-9]{10,22}')
@@ -529,14 +539,16 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
         if content is None:
             continue
         content = safe_text(content)
-        inspected = await call('inspect_conversation', dict(channel_url=url, expected_sender=state['expected_sender']))
+        inspected = await call('inspect_conversation', dict(channel_url=url, expected_sender=state['expected_sender'], include_draft=True))
         current = checked_messages(inspected, url, state['expected_sender'])
-        if (inspected.get('draft_present') is not False or not inspected.get('composer_label')
-                or max([int(m['id']) for m in current] or [0]) != high):
-            raise ValueError('conversation_or_draft_changed')
+        if not inspected.get('composer_label') or max([int(m['id']) for m in current] or [0]) != high:
+            raise ValueError('conversation_changed')
+        preserve = bool(inspected.get('draft_present'))
         request_id = 'auto-' + hashlib.sha256((state['expected_sender'] + '|' + url + '|' + newest['id']).encode()).hexdigest()
         args = dict(channel_url=url, expected_sender=state['expected_sender'], composer_label=inspected['composer_label'],
-                    content=content, request_id=request_id)
+                    content=content, request_id=request_id, preserve_draft=preserve)
+        if preserve:
+            preserve_draft(inspected.get('draft_text', ''), request_id)
         with store.locked():
             live = store.load()
             if not live['enabled'] or live['generation'] != generation:
@@ -577,10 +589,10 @@ async def run_worker(store):
                     if await tick(store, call, initialize=reset) == 'stopped':
                         break
                     first = False
-                except Exception:
+                except Exception as error:
                     with store.locked():
                         live = store.load()
-                        live.update(enabled=False, status='blocked', reason='worker_guard_failed_inspect_original_receipts', revision=live['revision'] + 1)
+                        live.update(enabled=False, status='blocked', reason='worker_guard_failed:' + type(error).__name__ + ':' + str(error)[:160], revision=live['revision'] + 1)
                         store.save(live)
                     break
                 await asyncio.sleep(10)

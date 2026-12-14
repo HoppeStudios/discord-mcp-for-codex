@@ -10,7 +10,7 @@ import time
 
 KEYUP = 0x0002
 UNICODE = 0x0004
-VK_RETURN, VK_SHIFT, VK_CONTROL, VK_BACK = 13, 16, 17, 8
+VK_RETURN, VK_SHIFT, VK_CONTROL, VK_BACK, VK_A = 13, 16, 17, 8, 65
 MODIFIERS = (16, 17, 18, 91, 92)
 
 
@@ -157,6 +157,18 @@ class NativeEditorInput:
                     return
                 time.sleep(.05)
             raise RuntimeError('draft_unconfirmed: native editor input did not match (observed_utf16_units=' + str(len(self.ui.value(editor).encode('utf-16-le')) // 2) + ', foreground=' + str(self.gui.GetForegroundWindow() == self.ui.hwnd) + ', editor_focus=' + str(bool(editor.HasKeyboardFocus)) + '); no submission was attempted.')
+    def clear_editor(self, editor, state):
+        """Select all and delete so a preserved draft no longer blocks a send."""
+        with self.focused(editor, state):
+            self.send([(VK_CONTROL, 0, 0), (VK_A, 0, 0), (VK_A, 0, KEYUP), (VK_CONTROL, 0, KEYUP)])
+            self.send([(VK_BACK, 0, 0), (VK_BACK, 0, KEYUP)])
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                self.checkpoint()
+                if self.ui.is_empty(self.ui.value(editor)):
+                    return
+                time.sleep(.05)
+            raise RuntimeError('draft_clear_unconfirmed: the preserved draft was not cleared; no submission was attempted.')
 
     def button(self, editor, content, state, invoke):
         with self.focused(editor, state):

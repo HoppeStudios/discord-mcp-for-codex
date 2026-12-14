@@ -1,4 +1,4 @@
-﻿"""App-owned Hub package adapter. Never starts Discord, workers, or MCP servers."""
+"""App-owned Hub package adapter. Never starts Discord, workers, or MCP servers."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -15,7 +15,7 @@ import tempfile
 import types
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.24'
+VERSION = '0.2.25'
 DEPENDENCIES = ('mcp', 'uiautomation', 'comtypes', 'pywin32')
 
 

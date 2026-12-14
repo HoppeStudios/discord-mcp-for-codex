@@ -168,6 +168,10 @@ class WindowsUI:
         if check:
             check()
 
+    def clear_editor(self, control, state):
+        from desktop_input import NativeEditorInput
+        NativeEditorInput(self, lambda:self.input_checkpoint(state)).clear_editor(control, state)
+
     def type_text(self, control, content, state):
         from desktop_input import NativeEditorInput
         NativeEditorInput(self, lambda:self.input_checkpoint(state)).type_text(control, content, state)
@@ -509,7 +513,7 @@ class DesktopAdapter:
                     or reservation.get('generation') != generation or reservation.get('args') != args):
                 raise RuntimeError('automation_stopped_or_reservation_changed')
 
-    def deliver(self, channel_url, composer_label, expected_sender, content, request_id, prepare=False, verify=False, submit_method='auto', resume_exact_draft=False, automation_generation=None):
+    def deliver(self, channel_url, composer_label, expected_sender, content, request_id, prepare=False, verify=False, submit_method='auto', resume_exact_draft=False, automation_generation=None, preserve_draft=False):
         fingerprint = self.validate_send(channel_url, composer_label, expected_sender, content, request_id)
         if submit_method not in ('auto', 'button', 'enter'):
             raise ValueError('submit_method must be auto, button or enter.')
@@ -534,7 +538,9 @@ class DesktopAdapter:
                 if previous is None or previous.get('status') != 'not_submitted' or current_draft != content:
                     raise RuntimeError('draft_resume_refused: exact inspected draft and original non-submitted receipt are required.')
             elif not empty(current_draft):
-                raise RuntimeError('draft_present: existing content was preserved.')
+                if not preserve_draft:
+                    raise RuntimeError('draft_present: existing content was preserved.')
+                self.ui.clear_editor(editor, state)
             if submit_method == 'button':
                 self.send_control(state)
             automation_args = dict(channel_url=channel_url, composer_label=composer_label, expected_sender=expected_sender,
