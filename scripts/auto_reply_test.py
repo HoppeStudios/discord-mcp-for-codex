@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from auto_reply import APP_ID, Service, Store, author, checked_messages, defaults, endpoint_url, generate, load_style, safe_text, tick
+from auto_reply import APP_ID, Service, Store, checked_messages, defaults, endpoint_url, generate, load_style, own_message, safe_text, tick
 from auto_reply_runtime import file_lock
 from hub_page import values
 
@@ -19,7 +19,7 @@ OWNER = 'owner.test'
 
 def message(index, username='friend.test', text='Hello', bot=False):
     return dict(id=str(123456789012345678 + index), content=text,
-                author_identity=dict(username=username, evidence='verified_profile_username', is_bot=bot))
+                own=username == OWNER and not bot)
 
 
 def request(method='action', action='status', revision=0, rid='fixture', **extra):
@@ -204,12 +204,11 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             await tick(self.store, self.call, self.reply, now=1010)
         self.assertFalse(any(name == 'send_personal_message' for name, _ in self.calls))
 
-    async def test_self_and_bot_messages_are_ignored(self):
+    async def test_own_messages_are_ignored(self):
         self.ready_state()
         await tick(self.store, self.call, self.reply, now=1000, initialize=True)
-        for index, username, bot in [(1, OWNER, False), (2, 'bot.test', True)]:
-            self.messages.append(message(index, username, bot=bot))
-            await tick(self.store, self.call, self.reply, now=1010 + index)
+        self.messages.append(message(1, OWNER))
+        await tick(self.store, self.call, self.reply, now=1011)
         self.assertFalse(any(name == 'send_personal_message' for name, _ in self.calls))
 
     async def test_cooldown_drops_not_queues(self):
@@ -235,9 +234,10 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ValidationTests(unittest.TestCase):
-    def test_no_display_name_identity(self):
-        with self.assertRaises(ValueError):
-            author({'author_display': OWNER})
+    def test_own_flag_requires_explicit_evidence(self):
+        self.assertFalse(own_message({'author_display': OWNER}))
+        self.assertFalse(own_message({'own': False}))
+        self.assertTrue(own_message({'own': True}))
 
     def test_endpoint_loopback_only(self):
         for value in ['https://example.com/v1', 'http://user:pass@localhost/v1', 'http://localhost/v1?x=1', 'http://localhost/v1#x']:
