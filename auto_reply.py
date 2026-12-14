@@ -71,10 +71,27 @@ class Store:
 
     def snapshot_unlocked(self, state):
         public = {k: v for k, v in state.items() if k not in ('style', 'deliveries', 'operations', 'watermarks')}
+        reference = public.pop('style_file_sha256', None)
+        if isinstance(reference, str) and re.fullmatch(r'[0-9a-f]{64}', reference):
+            public['style_file'] = str(self.directory / 'styles' / (reference + '.json'))
         public['worker_running'] = bool(state['enabled'] and time.time() - state['heartbeat'] < 90)
         if state['enabled'] and not public['worker_running']:
             public.update(status='not_running', reason='Start the worker explicitly; no history is caught up.')
         return public
+
+
+def load_style(store, state):
+    reference = state.get('style_file_sha256')
+    if not reference:
+        return state.get('style', [])  # Compatibility with existing profiles.
+    if not re.fullmatch(r'[0-9a-f]{64}', reference):
+        raise ValueError('invalid_style_file_reference')
+    path = store.directory / 'styles' / (reference + '.json')
+    with path.open('rb') as stream:
+        raw = stream.read(256 * 1024 + 1)
+    if len(raw) > 256 * 1024 or hashlib.sha256(raw).hexdigest() != reference:
+        raise ValueError('style_file_changed')
+    return json.loads(raw)['examples']
 
 
 def endpoint_url(value):
@@ -242,6 +259,7 @@ class Service:
             original = state['revision']
         was_enabled = state['enabled']
         launch = False
+        style_profile = None
         if method == 'save':
             values = request.get('values', {})
             writable = {'enabled', 'endpoint', 'model', 'include_servers'} | {'channel_' + c['url'].rsplit('/', 1)[1] for c in state['conversations']}
@@ -262,7 +280,7 @@ class Service:
                 raise ValueError('selection_limit_or_servers_disabled')
             changed = selected != state['selected'] or endpoint != state['endpoint'] or model != state['model']
             if changed:
-                state.update(style=[], style_samples=0, watermarks={})
+                state.update(style=[], style_samples=0, watermarks={}, style_file_sha256=None)
             if endpoint != state['endpoint']:
                 state['models'] = []
             state.update(endpoint=endpoint, model=model, include_servers=values['include_servers'], selected=selected)
@@ -286,9 +304,11 @@ class Service:
                     raise ValueError('invalid_model_inventory')
                 state['models'] = list(dict.fromkeys(models))
                 if state['model'] not in models:
-                    state['model'] = models[0]
+                    qwen = [m for m in models if 'qwen' in m.casefold()]
+                    state['model'] = next((m for m in qwen if 'unbound' not in m.casefold()), (qwen or models)[0])
             elif action == 'style':
                 await self.learn(state)
+                style_profile = dict(schema=1, sender=state['expected_sender'], examples=state['style'])
             elif action == 'verify':
                 for delivery in state['deliveries'].values():
                     if delivery['status'] != 'pending':
@@ -319,6 +339,11 @@ class Service:
                 state['watermarks'] = {}
             if state['enabled']:
                 self.ready(state)
+            if style_profile is not None:
+                raw = json.dumps(style_profile, ensure_ascii=False, sort_keys=True).encode('utf-8')
+                digest = hashlib.sha256(raw).hexdigest()
+                atomic_save(self.store.directory / 'styles' / (digest + '.json'), style_profile)
+                state.update(style=[], style_file_sha256=digest)
             state['operations'][request['request_id']] = fingerprint
             state['revision'] += 1
             self.store.save(state)
@@ -383,7 +408,7 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
             safe_text(newest.get('content', ''), 1200)
         except ValueError:
             continue
-        content = await reply(state, messages)
+        content = await reply(dict(state, style=load_style(store, state)), messages)
         if content is None:
             continue
         content = safe_text(content)
