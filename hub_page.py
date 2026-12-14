@@ -143,6 +143,7 @@ def render(snapshot, page_id="settings"):
                 {"type": "select", "id": "model", "label": "Model", "options": models},
                 _button("Refresh models", "models"),
                 _text("Style samples: " + str(snapshot.get("style_samples", 0))),
+                *([_text("Local style file: " + snapshot["style_file"])] if snapshot.get("style_file") else []),
                 _button("Learn style", "style"),
             ]),
             _section("Conversations", channel_widgets),

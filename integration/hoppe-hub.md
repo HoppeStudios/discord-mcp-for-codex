@@ -41,10 +41,13 @@ of Git.
    conversations are rendered, DMs first. Nothing is preselected.
 4. Discover models at a credential-free loopback OpenAI-compatible `/v1` endpoint.
    No cloud inference, ambient proxy, redirect or account credential is used.
-5. Learn style only when a future registered transport identifies every message
-   author by a verified exact profile username and bot status. At least three
-   verified own samples are required; at most 50 short filtered examples are
-   stored privately. Current desktop UIA cannot satisfy this step.
+   Refresh Models prefers standard Qwen if no valid model is already selected.
+5. Learn style only when a registered transport identifies every message author
+   by a verified exact profile username and bot status. At least three verified
+   own samples are required. The Hub shows the path to the local JSON file under
+   the personal receipt directory's auto-replies/styles folder. At most 50 short
+   filtered samples are read from that file as style examples for the prompt.
+   Current desktop UIA cannot verify authors, so it cannot produce this file.
 6. Start or save the explicit enabled toggle only after all guards pass. WMI
    launches an independent application process; Hub is not its supervisor. There
    is no automatic login start. Worker status uses a heartbeat. Stop invalidates

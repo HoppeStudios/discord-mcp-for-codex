@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from auto_reply import APP_ID, Service, Store, author, checked_messages, defaults, endpoint_url, generate, safe_text, tick
+from auto_reply import APP_ID, Service, Store, author, checked_messages, defaults, endpoint_url, generate, load_style, safe_text, tick
 from auto_reply_runtime import file_lock
 from hub_page import values
 
@@ -123,6 +123,35 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.messages[0] = dict(id='123456789012345678', content='Forged', author_display=OWNER)
         with self.assertRaisesRegex(ValueError, 'author_identity_unavailable'):
             await self.service.learn(state)
+
+    async def test_learn_writes_verified_style_file_and_uses_it_for_generation(self):
+        self.ready_state()
+        self.messages = [message(0, OWNER, 'Čau'), message(1, OWNER, 'Jo'), message(2, OWNER, 'Díky'),
+                         message(3, text='Not mine')]
+        await self.service.handle(request(action='style'))
+        state = self.store.load()
+        self.assertEqual(state['style'], [])
+        path, = list((self.store.directory / 'styles').glob('*.json'))
+        self.assertEqual(load_style(self.store, state), ['Čau', 'Jo', 'Díky'])
+        self.assertNotIn('Not mine', path.read_text('utf-8'))
+        await tick(self.store, self.call, initialize=True)
+        self.messages.append(message(4))
+        with patch('auto_reply.http_json', return_value={'choices': [{'message': {'content': '{"reply":null}'}}]}) as api:
+            await tick(self.store, self.call)
+        prompt = json.loads(api.call_args.args[2]['messages'][1]['content'])
+        self.assertEqual(prompt['style_examples'], ['Čau', 'Jo', 'Díky'])
+        path.write_text('{}', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'style_file_changed'):
+            load_style(self.store, state)
+
+    async def test_discovery_prefers_regular_qwen_but_preserves_user_selection(self):
+        models = ['fixture-other', 'Qwen-Test-Unbound', 'Qwen-Test']
+        self.service.model_api = lambda *_: {'data': [{'id': m} for m in models]}
+        self.assertEqual((await self.service.handle(request(action='models')))['model'], models[2])
+        state = self.store.load()
+        state['model'] = models[0]
+        self.store.save(state)
+        self.assertEqual((await self.service.handle(request(action='models', revision=1, rid='again')))['model'], models[0])
 
     async def test_no_catchup_and_single_reserved_send(self):
         self.ready_state()
