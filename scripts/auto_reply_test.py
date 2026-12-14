@@ -274,6 +274,51 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await self.service.handle(request(action='forward_stop', revision=2, rid='forward-off'))
         self.assertFalse((await self.service.handle(request(method='read')))['forward_enabled'])
 
+    async def test_forwarding_only_state_still_polls_and_never_sends(self):
+        import pi_bridge
+        self.ready_state()
+        sent = []
+
+        class FakeBridge:
+            def call(self, tool, arguments):
+                sent.append((tool, arguments))
+                return {}
+
+        original = pi_bridge.Bridge
+        pi_bridge.Bridge = lambda *args, **kwargs: FakeBridge()
+        self.addCleanup(setattr, pi_bridge, 'Bridge', original)
+        state = self.store.load()
+        state.update(enabled=False, status='disabled', style=[], style_samples=0,
+                     forward_enabled=True, forward_session='session-1')
+        self.store.save(state)
+        await tick(self.store, self.call, self.reply, now=1000, initialize=True)
+        self.messages.append(message(1))
+        self.assertEqual(await tick(self.store, self.call, self.reply, now=1010), 'watching')
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], 'pi_agent_prompt')
+        self.assertFalse(any(name == 'send_personal_message' for name, _ in self.calls))
+
+    async def test_forward_action_starts_a_watcher_without_auto_replies(self):
+        import pi_bridge
+        self.ready_state()
+
+        class FakeBridge:
+            def call(self, tool, arguments):
+                if tool == 'pi_session_create':
+                    return {'session': {'id': 'session-9'}}
+                return {'sessions': []}
+
+        original = pi_bridge.Bridge
+        pi_bridge.Bridge = lambda *args, **kwargs: FakeBridge()
+        self.addCleanup(setattr, pi_bridge, 'Bridge', original)
+        state = self.store.load()
+        state.update(enabled=False, status='disabled')
+        self.store.save(state)
+        state = await self.service.handle(request(action='forward', revision=0, rid='forward-launch'))
+        self.assertTrue(state['forward_enabled'])
+        self.assertFalse(state['enabled'])
+        self.assertEqual(self.launches, 1)
+
     async def test_process_restart_discards_offline_messages(self):
         self.ready_state()
         await tick(self.store, self.call, self.reply, now=1000, initialize=True)

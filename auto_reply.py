@@ -75,8 +75,9 @@ class Store:
         reference = public.pop('style_file_sha256', None)
         if isinstance(reference, str) and re.fullmatch(r'[0-9a-f]{64}', reference):
             public['style_file'] = str(self.directory / 'styles' / (reference + '.json'))
-        public['worker_running'] = bool(state['enabled'] and time.time() - state['heartbeat'] < 90)
-        if state['enabled'] and not public['worker_running']:
+        watching = state['enabled'] or state['forward_enabled']
+        public['worker_running'] = bool(watching and time.time() - state['heartbeat'] < 90)
+        if watching and not public['worker_running']:
             public.update(status='not_running', reason='Start the worker explicitly; no history is caught up.')
         return public
 
@@ -363,6 +364,7 @@ class Service:
                 launch = True
             elif action == 'forward':
                 await self.forward_start(state)
+                launch = True  # Forwarding needs its own watcher even with auto-replies off.
             elif action == 'forward_stop':
                 state['forward_enabled'] = False
             else:
@@ -409,10 +411,16 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
     now = time.time() if now is None else now
     with store.locked():
         state = store.load()
-    if not state['enabled']:
+    # Forwarding is an independent feature: a watcher with auto-replies off but
+    # forwarding on still has to poll, or new DMs are never forwarded.
+    if not state['enabled'] and not state['forward_enabled']:
         return 'stopped'
     service = Service(store, call)
-    service.ready(state)
+    if state['enabled']:
+        service.ready(state)
+    elif not (state['selected'] and state['expected_sender'] and state['author_identity_supported']):
+        # Forwarding works without a learned style; it only needs a selection.
+        raise ValueError('select_conversations_first')
     identity = await call('personal_identity', {})
     if (identity.get('status') != 'visible_account_verified' or identity.get('sender', {}).get('username') != state['expected_sender']
             or identity.get('author_identity_supported') is not True):
@@ -424,8 +432,10 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
         high = max([int(m['id']) for m in messages] or [0])
         with store.locked():
             live = store.load()
-            if not live['enabled'] or live['generation'] != generation:
-                return 'stopped' if not live['enabled'] else 'reconfigure'
+            if not live['enabled'] and not live['forward_enabled']:
+                return 'stopped'
+            if live['generation'] != generation:
+                return 'reconfigure'
             watermark = live['watermarks'].get(url)
             # Every process start and selection change discards offline history.
             if initialize or watermark is None:
@@ -445,6 +455,8 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
             fresh = [m for m in new if not own_message(m) and m['id'] not in live['forwarded']]
             if fresh:
                 await forward_to_pi(store, state, url, fresh)
+        if not live['enabled']:
+            continue  # Forwarding only; the reply path belongs to auto-replies.
         newest = new[-1]
         if own_message(newest):
             continue
@@ -499,7 +511,7 @@ async def run_worker(store):
             while True:
                 with store.locked():
                     state = store.load()
-                if not state['enabled']:
+                if not state['enabled'] and not state['forward_enabled']:
                     break
                 reset = first or generation != state['generation']
                 generation = state['generation']
