@@ -68,6 +68,9 @@ class FakeUI:
     def enabled(self, control):
         return self.send_enabled
 
+    def submit_button(self, button, editor, content, state):
+        self.invoke(button)
+
     def submit_enter(self, control, content, state):
         self.submit_method = 'enter'
         self.invoke('send')
@@ -369,6 +372,110 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mutated, [])
 
 
+
+class DraftResumeTests(unittest.TestCase):
+    setUp = AdapterTests.setUp
+    def non_submitted_receipt(self):
+        data={'transport':'desktop-uia','fingerprint':self.adapter.validate_send(*ARGS), 'status':'not_submitted'}
+        self.adapter.save(self.adapter.receipt_path(ARGS[-1]),data)
+
+    def test_exact_owned_draft_resumes_without_typing(self):
+        self.non_submitted_receipt()
+        self.ui.draft=ARGS[3]
+        result=self.adapter.deliver(*ARGS,resume_exact_draft=True)
+        self.assertEqual(result['status'],'observed_in_desktop_ui')
+        self.assertEqual(self.ui.writes,0)
+        self.assertEqual(self.ui.sent,1)
+
+    def test_missing_receipt_never_resumes_a_draft(self):
+        self.ui.draft=ARGS[3]
+        with self.assertRaisesRegex(RuntimeError,'draft_resume_refused'):
+            self.adapter.deliver(*ARGS,resume_exact_draft=True)
+        self.assertEqual(self.ui.sent,0)
+        self.assertEqual(self.ui.draft,ARGS[3])
+
+    def test_changed_draft_is_preserved(self):
+        self.non_submitted_receipt()
+        self.ui.draft='changed user draft'
+        with self.assertRaisesRegex(RuntimeError,'draft_resume_refused'):
+            self.adapter.deliver(*ARGS,resume_exact_draft=True)
+        self.assertEqual(self.ui.sent,0)
+        self.assertEqual(self.ui.draft,'changed user draft')
+
+    def test_pending_receipt_never_resubmits_a_draft(self):
+        self.non_submitted_receipt()
+        path=self.adapter.receipt_path(ARGS[-1])
+        receipt=json.loads(path.read_text('utf-8'))
+        receipt.update(status='pending',baseline=[],not_before_ms=int(time.time()*1000),high_water_id=0)
+        self.adapter.save(path,receipt)
+        self.ui.draft=ARGS[3]
+        self.assertEqual(self.adapter.deliver(*ARGS,resume_exact_draft=True)['status'],'delivery_unknown')
+        self.assertEqual(self.ui.sent,0)
+
+    def test_draft_is_read_only_when_requested(self):
+        self.ui.draft='fixture draft'
+        self.assertNotIn('draft_text',self.adapter.inspect_conversation(URL,'owner.test'))
+        result=self.adapter.inspect_conversation(URL,'owner.test',include_draft=True)
+        self.assertEqual(result['draft_text'],'fixture draft')
+        self.assertEqual(self.ui.writes,0)
+
+
+class ReplacedMessageIdTests(unittest.TestCase):
+    setUp = AdapterTests.setUp
+
+    def test_exact_replacement_is_reconciled_without_send(self):
+        first=self.adapter.deliver(*ARGS)
+        self.ui.messages[0]['id']=str(int(first['message_id'])+1)
+        result=self.adapter.deliver(*ARGS,verify=True)
+        self.assertEqual(result['status'],'observed_in_desktop_ui')
+        self.assertTrue(result['id_reconciled_without_resubmission'])
+        self.assertEqual(self.ui.sent,1)
+        receipt=json.loads(self.adapter.receipt_path(ARGS[-1]).read_text('utf-8'))
+        self.assertEqual(receipt['prior_message_ids'],[first['message_id']])
+
+    def test_visible_changed_original_prevents_replacement(self):
+        first=self.adapter.deliver(*ARGS)
+        self.ui.messages[0]['content']='edited'
+        self.ui.messages.append({'id':str(int(first['message_id'])+1),'content':ARGS[3]})
+        self.assertEqual(self.adapter.deliver(*ARGS,verify=True)['status'],'delivery_unknown')
+        self.assertEqual(self.ui.sent,1)
+
+    def test_ambiguous_replacements_stay_unknown(self):
+        first=self.adapter.deliver(*ARGS)
+        self.ui.messages=[{'id':str(int(first['message_id'])+i),'content':ARGS[3]} for i in (1,2)]
+        self.assertEqual(self.adapter.deliver(*ARGS,verify=True)['status'],'delivery_unknown')
+        self.assertEqual(self.ui.sent,1)
+
+    def test_replacement_must_survive_second_read(self):
+        first=self.adapter.deliver(*ARGS)
+        self.ui.messages[0]['id']=str(int(first['message_id'])+1)
+        snapshot=self.ui.snapshot
+        reads=[]
+        def change_on_second_read():
+            reads.append(1)
+            if len(reads)==2:
+                self.ui.messages[0]['id']=str(int(first['message_id'])+2)
+            return snapshot()
+        with patch.object(self.ui,'snapshot',side_effect=change_on_second_read):
+            self.assertEqual(self.adapter.deliver(*ARGS,verify=True)['status'],'delivery_unknown')
+        self.assertEqual(self.ui.sent,1)
+
+
+class EditorProjectionTests(unittest.TestCase):
+    def test_only_exact_observed_emoji_structure_is_projected(self):
+        from desktop_adapter import project_editor_value
+        raw='hello \n\n:smile:\n\ufeff\n there'
+        self.assertEqual(project_editor_value(raw,[':smile:']),'hello 😄 there')
+        self.assertEqual(project_editor_value(raw,[]),raw)
+        self.assertEqual(project_editor_value(raw,[':different:']),raw)
+        self.assertEqual(project_editor_value(raw,[':smile:',':smile:']),raw)
+
+    def test_plain_shortcode_and_unrelated_whitespace_remain_exact(self):
+        from desktop_adapter import project_editor_value
+        for raw in ['hello :smile: there','hello \n:smile:\n there','  text \n']:
+            self.assertEqual(project_editor_value(raw,[':smile:']),raw)
+
+
 class WindowActivationTests(unittest.TestCase):
     def activation(self, allowed):
         from types import SimpleNamespace
@@ -381,7 +488,11 @@ class WindowActivationTests(unittest.TestCase):
         process=SimpleNamespace(GetWindowThreadProcessId=Mock(return_value=(123,456)))
         ui=WindowsUI.__new__(WindowsUI)
         ui.hwnd=7
-        modules={'win32com':SimpleNamespace(client=client),'win32com.client':client,'win32process':process}
+        ui.root=Mock()
+        gui=Mock()
+        gui.IsIconic.return_value=False
+        gui.GetForegroundWindow.return_value=9
+        modules={'win32com':SimpleNamespace(client=client),'win32com.client':client,'win32process':process,'win32gui':gui}
         return ui,shell,dispatch,process,modules
 
     def test_activation_uses_only_verified_window_pid(self):
@@ -399,6 +510,41 @@ class WindowActivationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'window_activation_refused'):
                 ui.activate_window()
         shell.AppActivate.assert_called_once_with(456)
+        shell.SendKeys.assert_not_called()
+
+
+    def test_minimized_window_is_restored_before_activation(self):
+        ui,shell,dispatch,process,modules=self.activation(True)
+        modules['win32gui'].IsIconic.side_effect=[True,False]
+        with patch.dict(sys.modules,modules):
+            ui.activate_window()
+        ui.root.GetWindowPattern.return_value.SetWindowVisualState.assert_called_once_with(0)
+        shell.AppActivate.assert_called_once_with(456)
+
+    def test_unconfirmed_window_restore_never_activates(self):
+        ui,shell,dispatch,process,modules=self.activation(True)
+        modules['win32gui'].IsIconic.return_value=True
+        with patch.dict(sys.modules,modules), patch('desktop_adapter.time.monotonic',side_effect=[0,3]):
+            with self.assertRaisesRegex(RuntimeError,'window_restore_unconfirmed'):
+                ui.activate_window()
+        shell.AppActivate.assert_not_called()
+
+    def test_original_minimized_state_uses_window_pattern(self):
+        ui,shell,dispatch,process,modules=self.activation(True)
+        ui.minimize_window()
+        ui.root.GetWindowPattern.return_value.SetWindowVisualState.assert_called_once_with(2)
+
+
+    def test_revealing_history_never_activates_or_sends(self):
+        ui,shell,dispatch,process,modules=self.activation(True)
+        from unittest.mock import Mock
+        ui.assert_current=Mock()
+        modules['win32gui'].IsIconic.return_value=True
+        with patch.dict(sys.modules,modules), patch('desktop_adapter.time.sleep'):
+            with ui.visible_history({}): pass
+        self.assertEqual(ui.root.GetWindowPattern.return_value.SetWindowVisualState.call_args_list,
+                         [unittest.mock.call(0),unittest.mock.call(2)])
+        shell.AppActivate.assert_not_called()
         shell.SendKeys.assert_not_called()
 
 

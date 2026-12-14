@@ -13,8 +13,9 @@ class NativeTests(unittest.TestCase):
     def make(self):
         n = NativeEditorInput.__new__(NativeEditorInput)
         n.checkpoint = Mock()
-        n.ui = SimpleNamespace(hwnd=7, root=Mock(), activate_window=Mock(), assert_current=Mock(), value=Mock(return_value=''), is_empty=lambda x:not x)
+        n.ui = SimpleNamespace(hwnd=7, root=Mock(), activate_window=Mock(), minimize_window=Mock(), assert_current=Mock(), value=Mock(return_value=''), is_empty=lambda x:not x)
         n.gui = Mock()
+        n.gui.IsIconic.return_value = False
         n.gui.GetForegroundWindow.return_value = 7
         n.gui.GetCursorPos.return_value = (1, 2)
         n.user32 = Mock()
@@ -176,6 +177,56 @@ class NativeTests(unittest.TestCase):
             n.type_text(editor,'fixture',{})
         editor.SetFocus.assert_not_called()
         n.send.assert_not_called()
+
+
+    def test_minimized_editor_is_restored_then_original_state_preserved(self):
+        n=self.make()
+        n.gui.GetForegroundWindow.return_value=9
+        n.gui.IsIconic.return_value=True
+        editor=Mock(IsEnabled=True,IsOffscreen=True,HasKeyboardFocus=True)
+        def activate():
+            editor.IsOffscreen=False
+            n.gui.IsIconic.return_value=False
+            n.gui.GetForegroundWindow.return_value=7
+        n.ui.activate_window.side_effect=activate
+        with n.focused(editor,{}): pass
+        n.ui.activate_window.assert_called_once()
+        n.gui.SetForegroundWindow.assert_called_once_with(9)
+        n.ui.minimize_window.assert_called_once()
+
+    def test_user_switch_does_not_minimize_the_restored_window(self):
+        n=self.make()
+        n.gui.GetForegroundWindow.return_value=9
+        n.gui.IsIconic.return_value=True
+        editor=Mock(IsEnabled=True,IsOffscreen=False,HasKeyboardFocus=True)
+        def activate():
+            n.gui.IsIconic.return_value=False
+            n.gui.GetForegroundWindow.return_value=7
+        n.ui.activate_window.side_effect=activate
+        with n.focused(editor,{}):
+            n.gui.GetForegroundWindow.return_value=12
+        n.ui.minimize_window.assert_not_called()
+        n.gui.SetForegroundWindow.assert_not_called()
+
+
+    def test_button_invokes_once_and_does_not_send_keyboard_events(self):
+        n=self.make()
+        n.focused=lambda *a:contextlib.nullcontext()
+        n.ui.value.side_effect=['fixture','']
+        n.send=Mock()
+        invoke=Mock()
+        n.button(None,'fixture',{},invoke)
+        invoke.assert_called_once()
+        n.send.assert_not_called()
+
+    def test_changed_draft_prevents_button_invocation(self):
+        n=self.make()
+        n.focused=lambda *a:contextlib.nullcontext()
+        n.ui.value.return_value='changed'
+        invoke=Mock()
+        with self.assertRaisesRegex(RuntimeError,'draft_changed'):
+            n.button(None,'fixture',{},invoke)
+        invoke.assert_not_called()
 
 
 if __name__ == '__main__': unittest.main()

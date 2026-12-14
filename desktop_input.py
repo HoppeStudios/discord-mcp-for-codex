@@ -107,15 +107,18 @@ class NativeEditorInput:
     def focused(self, editor, state):
         self.wait_idle()
         self.ui.assert_current(state)
-        if not editor.IsEnabled or editor.IsOffscreen:
+        minimized = bool(self.gui.IsIconic(self.ui.hwnd))
+        if not editor.IsEnabled or (editor.IsOffscreen and not minimized):
             raise RuntimeError('editor_unavailable: make the Discord editor visible before input.')
         before = self.gui.GetForegroundWindow()
         cursor = self.gui.GetCursorPos()
         try:
             # Use Windows' supported application activation by the verified PID,
             # not keyboard shortcuts or an input-thread attachment workaround.
-            if self.gui.GetForegroundWindow() != self.ui.hwnd:
+            if minimized or self.gui.GetForegroundWindow() != self.ui.hwnd:
                 self.ui.activate_window()
+            if editor.IsOffscreen:
+                raise RuntimeError('editor_unavailable: restored editor is still offscreen; no input was attempted.')
             self.ui.root.SetFocus()
             editor.SetFocus()
             # Allow the app to settle, then independently verify real foreground.
@@ -132,10 +135,15 @@ class NativeEditorInput:
             self.checkpoint()
             yield
         finally:
-            # Do not undo a user's explicit switch to a different application.
-            if before and before != self.ui.hwnd and self.gui.IsWindow(before):
-                if self.gui.GetForegroundWindow() == self.ui.hwnd and self.gui.GetCursorPos() == cursor:
-                    self.gui.SetForegroundWindow(before)
+            # Restore only our own transient activation, never a user's switch.
+            current = self.gui.GetForegroundWindow()
+            if current in (before, self.ui.hwnd) and self.gui.GetCursorPos() == cursor:
+                try:
+                    if current == self.ui.hwnd and before and before != self.ui.hwnd and self.gui.IsWindow(before):
+                        self.gui.SetForegroundWindow(before)
+                finally:
+                    if minimized and not self.gui.IsIconic(self.ui.hwnd):
+                        self.ui.minimize_window()
 
     def type_text(self, editor, text, state):
         with self.focused(editor, state):
@@ -149,6 +157,17 @@ class NativeEditorInput:
                     return
                 time.sleep(.05)
             raise RuntimeError('draft_unconfirmed: native editor input did not match (observed_utf16_units=' + str(len(self.ui.value(editor).encode('utf-16-le')) // 2) + ', foreground=' + str(self.gui.GetForegroundWindow() == self.ui.hwnd) + ', editor_focus=' + str(bool(editor.HasKeyboardFocus)) + '); no submission was attempted.')
+
+    def button(self, editor, content, state, invoke):
+        with self.focused(editor, state):
+            if self.ui.value(editor) != content:
+                raise RuntimeError('draft_changed: Send was not invoked.')
+            self.checkpoint()
+            invoke()  # One invocation only, after the durable pending receipt.
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and not self.ui.is_empty(self.ui.value(editor)):
+                self.checkpoint()
+                time.sleep(.05)
 
     def enter(self, editor, content, state):
         with self.focused(editor, state):

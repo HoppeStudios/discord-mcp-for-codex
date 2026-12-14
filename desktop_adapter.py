@@ -32,6 +32,20 @@ def empty(text):
     return not text.replace('\ufeff', '').replace('\u200b', '').strip()
 
 
+# Only observed, unambiguous inline image labels are reconstructed. Other emoji
+# remain unsupported for exact roundtrip rather than being silently normalized.
+INLINE_EMOJI = {':smile:':'😄'}
+
+
+def project_editor_value(raw, image_labels):
+    for label, char in INLINE_EMOJI.items():
+        marker = '\n\n' + label + '\n\ufeff\n'
+        count = raw.count(marker)
+        if count and image_labels.count(label) == count:
+            raw = raw.replace(marker, char)
+    return raw
+
+
 def valid_route(url):
     if not isinstance(url, str) or not ROUTE.fullmatch(url):
         raise ValueError('An exact inspected Discord channel URL is required.')
@@ -140,7 +154,11 @@ class WindowsUI:
         pattern = control.GetValuePattern()
         if not pattern:
             raise RuntimeError('UI Automation Value pattern is unavailable.')
-        return pattern.Value
+        raw = pattern.Value
+        if any(c.startswith('slateTextArea_') for c in control.ClassName.split()) and '\ufeff' in raw:
+            images = [n['name'] for n in self.nodes(control) if n['type'] == 'ImageControl']
+            return project_editor_value(raw, images)
+        return raw
 
     is_empty = staticmethod(empty)
 
@@ -155,11 +173,59 @@ class WindowsUI:
     def activate_window(self):
         import win32com.client
         import win32process
+        import win32gui
+        # AppActivate does not restore an iconic window. UIA can expose its editor
+        # even while minimized, so restore and confirm the native window first.
+        if win32gui.IsIconic(self.hwnd):
+            pattern = self.root.GetWindowPattern()
+            if not pattern:
+                raise RuntimeError('window_restore_unavailable: no input was attempted.')
+            checkpoint()
+            pattern.SetWindowVisualState(0)  # UIA WindowVisualState.Normal
+            deadline = time.monotonic() + 2
+            while win32gui.IsIconic(self.hwnd):
+                checkpoint()
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('window_restore_unconfirmed: no input was attempted.')
+                time.sleep(.05)
+        if win32gui.GetForegroundWindow() == self.hwnd:
+            return
         # connect() already checked this exact HWND's executable and publisher.
         _, pid = win32process.GetWindowThreadProcessId(self.hwnd)
         checkpoint()
         if not win32com.client.Dispatch('WScript.Shell').AppActivate(pid):
             raise RuntimeError('window_activation_refused: Windows did not activate the verified Discord process; no input was attempted.')
+
+    def minimize_window(self):
+        pattern = self.root.GetWindowPattern()
+        if not pattern:
+            raise RuntimeError('window_state_restore_unavailable: original minimized state could not be restored.')
+        pattern.SetWindowVisualState(2)  # UIA WindowVisualState.Minimized
+
+    @contextlib.contextmanager
+    def visible_history(self, state):
+        """Reveal only for read-only receipt reconciliation; never submit input."""
+        import win32gui
+        self.assert_current(state)
+        minimized = bool(win32gui.IsIconic(self.hwnd))
+        before, cursor = win32gui.GetForegroundWindow(), win32gui.GetCursorPos()
+        try:
+            if minimized:
+                pattern = self.root.GetWindowPattern()
+                if not pattern:
+                    raise RuntimeError('window_restore_unavailable: verification did not send.')
+                pattern.SetWindowVisualState(0)
+                time.sleep(.5)
+            checkpoint()
+            self.assert_current(state)
+            yield
+        finally:
+            if minimized and win32gui.GetForegroundWindow() in (before, self.hwnd) and win32gui.GetCursorPos() == cursor:
+                self.minimize_window()
+
+    def submit_button(self, button, editor, content, state):
+        from desktop_input import NativeEditorInput
+        NativeEditorInput(self, checkpoint).button(editor, content, state, lambda:self.invoke(button))
 
     def enabled(self, control):
         return control.IsEnabled
@@ -236,7 +302,8 @@ def parse_snapshot(nodes, route, ui):
         body_index = next((j for j, r in enumerate(nodes) if r['id'] == 'message-content-' + match[2] and r in children), None)
         body = ''
         if body_index is not None:
-            body = ''.join(r['name'] for r in [nodes[body_index]] + descendants(nodes, body_index) if r['type'] == 'TextControl')
+            body = ''.join(INLINE_EMOJI.get(r['name'], r['name']) if r['type'] == 'ImageControl' else r['name']
+                           for r in [nodes[body_index]] + descendants(nodes, body_index) if r['type'] in ('TextControl', 'ImageControl'))
         authors = [r['name'] for r in children if any(c.startswith('username_') for c in r['class'].split()) and r['name']]
         group = next((r['name'] for r in children if r['type'] == 'GroupControl' and ' , ' in r['name'] and any(c.startswith('message_') for c in r['class'].split())), '')
         author = authors[0] if authors else (group.split(' , ',1)[0].split(' Server Tag:',1)[0].split(' replying to ',1)[0] or None)
@@ -307,17 +374,21 @@ class DesktopAdapter:
             return {'sender':state['sender'], 'matches':matches[:50], 'current_channel_url':state['channel_url'],
                     'scope':'UI Automation exposed recent DM links only; no match does not prove absence'}
 
-    def inspect_conversation(self, channel_url: str, expected_sender: str):
+    def inspect_conversation(self, channel_url: str, expected_sender: str, include_draft: bool = False):
         valid_route(channel_url)
         with self.session():
             state = self.open(channel_url, expected_sender)
             if len(state['editors']) > 1:
                 raise RuntimeError('composer_ambiguous: multiple message editors are exposed.')
             editor = state['editors'][0] if state['editors'] else None
-            return {'status':'inspected', 'sender':state['sender'], 'channel_url':channel_url,
+            result = {'status':'inspected', 'sender':state['sender'], 'channel_url':channel_url,
                     'composer_label':editor['name'] if editor else None,
                     'draft_present':not empty(self.ui.value(editor['control'])) if editor else None,
                     'messages':state['messages'][-100:], 'history_scope':'currently loaded UI messages; not complete history'}
+            if include_draft:
+                result['draft_text'] = self.ui.value(editor['control']) if editor else None
+                result['draft_inline_images'] = [n['name'] for n in self.ui.nodes(editor['control']) if n['type'] == 'ImageControl'] if editor and callable(getattr(self.ui, 'nodes', None)) else []
+            return result
 
     def read_messages(self, channel_url: str, expected_sender: str, limit: int = 30):
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
@@ -352,7 +423,7 @@ class DesktopAdapter:
             raise ValueError('Broadcast and encoded mentions are disabled.')
         return hashlib.sha256(json.dumps([url, label, sender, content], ensure_ascii=False).encode()).hexdigest()
 
-    def deliver(self, channel_url, composer_label, expected_sender, content, request_id, prepare=False, verify=False, submit_method='auto'):
+    def deliver(self, channel_url, composer_label, expected_sender, content, request_id, prepare=False, verify=False, submit_method='auto', resume_exact_draft=False):
         fingerprint = self.validate_send(channel_url, composer_label, expected_sender, content, request_id)
         if submit_method not in ('auto', 'button', 'enter'):
             raise ValueError('submit_method must be auto, button or enter.')
@@ -364,15 +435,25 @@ class DesktopAdapter:
             state = self.open(channel_url, expected_sender)
             editor = self.guard(state, channel_url, expected_sender, composer_label)
             if previous is not None and (verify or prepare or previous.get('status') != 'not_submitted'):
+                if verify and hasattr(self.ui, 'visible_history'):
+                    with self.ui.visible_history(state):
+                        visible = self.ui.snapshot()
+                        self.guard(visible, channel_url, expected_sender, composer_label)
+                        return self.verify_receipt(previous, path, visible, content)
                 return self.verify_receipt(previous, path, state, content)
             if verify:
                 raise RuntimeError('receipt_missing: verification never submits a message.')
-            if not empty(self.ui.value(editor)):
+            current_draft = self.ui.value(editor)
+            if resume_exact_draft:
+                if previous is None or previous.get('status') != 'not_submitted' or current_draft != content:
+                    raise RuntimeError('draft_resume_refused: exact inspected draft and original non-submitted receipt are required.')
+            elif not empty(current_draft):
                 raise RuntimeError('draft_present: existing content was preserved.')
             if submit_method == 'button':
                 self.send_control(state)
             checkpoint()
-            self.ui.type_text(editor, content, state)
+            if not resume_exact_draft:
+                self.ui.type_text(editor, content, state)
             state = self.ui.snapshot()
             editor = self.guard(state, channel_url, expected_sender, composer_label)
             if self.ui.value(editor) != content:
@@ -405,7 +486,7 @@ class DesktopAdapter:
                         receipt['failure'] = 'Send button disabled before invocation'
                         self.save(path, receipt)
                         return {'status':'not_submitted', 'request_receipt_preserved':True, 'resubmitted':False}
-                    self.ui.invoke(button['control'])
+                    self.ui.submit_button(button['control'], editor, content, fresh)
                 else:
                     self.ui.submit_enter(editor, content, fresh)
             except Exception as error:
@@ -477,8 +558,29 @@ class DesktopAdapter:
                       and m['id'] not in receipt['baseline']
                       and int(m['id']) > receipt['high_water_id']
                       and (int(m['id']) >> 22) + 1420070400000 >= receipt['not_before_ms']]
+        reconciled = False
         if receipt.get('message_id'):
-            candidates = [m for m in candidates if m['id'] == receipt['message_id']]
+            previous_id = receipt['message_id']
+            previous_visible = any(m['id'] == previous_id for m in state['messages'])
+            if previous_visible:
+                candidates = [m for m in candidates if m['id'] == previous_id]
+            elif receipt.get('status') == 'observed_in_desktop_ui' and len(candidates) == 1:
+                # Discord may replace an optimistic UI snowflake. This is read-only
+                # reconciliation against the ORIGINAL baseline, not a resubmission.
+                time.sleep(.2)
+                fresh = self.ui.snapshot()
+                self.guard(fresh, receipt['channel_url'], receipt['sender'])
+                matches = [m for m in fresh['messages'] if m['content'] == content
+                           and m['id'] not in receipt['baseline']
+                           and int(m['id']) > receipt['high_water_id']
+                           and (int(m['id']) >> 22) + 1420070400000 >= receipt['not_before_ms']]
+                if (any(m['id'] == previous_id for m in fresh['messages']) or len(matches) != 1
+                        or matches[0]['id'] != candidates[0]['id']):
+                    return {'status':'delivery_unknown', 'request_receipt_preserved':True, 'resubmitted':False}
+                receipt['prior_message_ids'] = receipt.get('prior_message_ids', []) + [previous_id]
+                reconciled = True
+            else:
+                candidates = []
         if len(candidates) != 1:
             return {'status':'delivery_unknown', 'request_receipt_preserved':True, 'resubmitted':False}
         receipt['message_id'] = candidates[0]['id']
@@ -486,7 +588,7 @@ class DesktopAdapter:
         self.save(path, receipt)
         return {'status':'observed_in_desktop_ui', 'message_id':receipt['message_id'],
                 'evidence':'one exact new message ID and content in the inspected desktop conversation; author and server persistence are not proven',
-                'resubmitted':False}
+                'resubmitted':False, 'id_reconciled_without_resubmission':reconciled}
 
 
 async def execute(method, *args, **kwargs):
@@ -521,9 +623,9 @@ def build_server(adapter):
         return await execute(adapter.find_conversations, query)
 
     @server.tool()
-    async def inspect_conversation(channel_url: str, expected_sender: str):
-        """Verify sender, destination, composer, draft presence and loaded messages."""
-        return await execute(adapter.inspect_conversation, channel_url, expected_sender)
+    async def inspect_conversation(channel_url: str, expected_sender: str, include_draft: bool = False):
+        """Verify sender, destination, composer, draft presence and loaded messages; optionally read the draft."""
+        return await execute(adapter.inspect_conversation, channel_url, expected_sender, include_draft)
 
     @server.tool()
     async def read_messages(channel_url: str, expected_sender: str, limit: int = 30):
@@ -536,9 +638,9 @@ def build_server(adapter):
         return await execute(adapter.deliver, channel_url, composer_label, expected_sender, content, request_id, prepare=True)
 
     @server.tool()
-    async def send_personal_message(channel_url: str, composer_label: str, expected_sender: str, content: str, request_id: str, submit_method: str = 'auto'):
+    async def send_personal_message(channel_url: str, composer_label: str, expected_sender: str, content: str, request_id: str, submit_method: str = 'auto', resume_exact_draft: bool = False):
         """Send one user-authorized message via an explicit UIA Send button. Never retries pending sends."""
-        return await execute(adapter.deliver, channel_url, composer_label, expected_sender, content, request_id, submit_method=submit_method)
+        return await execute(adapter.deliver, channel_url, composer_label, expected_sender, content, request_id, submit_method=submit_method, resume_exact_draft=resume_exact_draft)
 
     @server.tool()
     async def verify_personal_delivery(channel_url: str, composer_label: str, expected_sender: str, content: str, request_id: str):

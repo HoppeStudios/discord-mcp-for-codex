@@ -20,7 +20,10 @@ the replacement and remove superseded installations only after checking process
 and registration dependencies. Do not create rollback copies.
 
 For personal adapter changes also run `python -m unittest discover -s scripts -p '*_test.py'`.
-The adapter depends on the existing reviewed Discord skill helper and pinned
-Python MCP SDK. Verify the actual installed launcher and preserve its helper
-hash, dedicated profile, source receipts and sender checks. Tests must not send
-live messages without a separate exact user request.
+The desktop adapter uses the pinned Python MCP SDK, UIA/COM and pywin32 runtime.
+Verify actual installed payload/runtime/dependency hashes and preserve original
+receipts, sender checks, user drafts and unrelated registrations. Legacy browser
+helper/profile checks apply only to that separately selected transport. Scheduling
+requires an explicit private six-slot plan and the registered MCP, never direct
+adapter invocation. Tests must not send live messages or register real tasks
+without a separate user authorization.

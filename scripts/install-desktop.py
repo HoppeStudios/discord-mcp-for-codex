@@ -93,10 +93,12 @@ def install(args):
         raise RuntimeError('At least one existing client registration is required.')
     dest.mkdir(parents=True, exist_ok=True)
     for name, origin in [('desktop_adapter.py',source/'desktop_adapter.py'), ('desktop_input.py',source/'desktop_input.py'),
-                         ('launch-desktop.py',source/'scripts/launch-desktop.py'), ('LICENSE',source/'LICENSE')]:
+                         ('launch-desktop.py',source/'scripts/launch-desktop.py'),
+                         ('desktop-schedule-worker.py',source/'scripts/desktop-schedule-worker.py'),
+                         ('desktop-schedule-run.ps1',source/'scripts/desktop-schedule-run.ps1'), ('LICENSE',source/'LICENSE')]:
         shutil.copyfile(origin,dest/name)
-    manifest = {'transport':'desktop-uia', 'version':'0.2.4', 'data_dir':str(data),
-                'files':{name:digest(dest/name) for name in ('desktop_adapter.py','desktop_input.py','launch-desktop.py','LICENSE')},
+    manifest = {'transport':'desktop-uia', 'version':'0.2.9', 'data_dir':str(data),
+                'files':{name:digest(dest/name) for name in ('desktop_adapter.py','desktop_input.py','launch-desktop.py','desktop-schedule-worker.py','desktop-schedule-run.ps1','LICENSE')},
                 'python_sha256':digest(sys.executable), 'dependencies':dependencies}
     (dest/'manifest.json').write_text(json.dumps(manifest,indent=2), 'utf-8')
     for path,before,_ in changes:

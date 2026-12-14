@@ -7,8 +7,9 @@
 A local stdio MCP integration with two explicit senders. **Personal messages use
 Windows UI Automation against the installed Discord desktop app by default.**
 Bot API tools are used only when explicitly selected. No personal token, private
-account store, account API, CDP or injected JavaScript is used. No telemetry,
-scheduled sender or startup updater is installed.
+account store, account API, CDP or injected JavaScript is used. No telemetry or
+startup updater is installed. Scheduling is opt-in only: a separate explicit job
+is bounded to six hourly slots and uses the same registered personal MCP.
 
 This HoppeStudios fork starts from
 [sashakang/discord-mcp-for-codex](https://github.com/sashakang/discord-mcp-for-codex)
@@ -32,16 +33,16 @@ and [prohibits self bots](https://support.discord.com/hc/en-us/articles/11500219
 
 ## Personal desktop adapter
 
-**Acceptance status:** local safety/stdio tests and live account/history reads
-pass. Live message delivery is not yet verified: the registered MCP process
-cannot currently activate the editor from the background. Version 0.2.4 uses
-standard Windows COM AppActivate by verified process ID followed by top-level and
-editor UIA SetFocus, then independently verifies real foreground. The actual MCP
-runtime returned window_activation_refused before input. No input-thread attachment,
-synthetic activation shortcuts or transport fallback is used. Keep this experimental until
-exact native draft readback and authorized button/Enter delivery pass.
-The adapter stops on failed focus/readback; it must not retry automatically.
-Leave the verified Discord window foreground for live acceptance.
+**Acceptance status:** local safety/stdio tests, live account/history reads,
+exact native editor readback, and separately authorized button/Enter submissions
+were exercised through the registered MCP. Matching messages were observed in
+the desktop UI; this is not API or server-persistence verification.
+
+The adapter restores a minimized window through UIA before activating its verified
+process and editor. It holds focus through submission/readback and restores the
+previous foreground/minimized state unless the user switched away. It never uses
+input-thread attachment, synthetic activation shortcuts or transport fallback.
+Failed focus or exact draft readback stops submission without automatic retry.
 
 Use a reviewed Python environment providing `mcp`, `uiautomation`, `comtypes` and
 `pywin32`. The installer downloads nothing. For an existing reviewed personal MCP
@@ -64,6 +65,35 @@ Validate locally with `python -m unittest discover -s scripts -p '*_test.py'` an
 `python scripts/desktop-smoke.py --launcher <installed-launcher>`. Add
 `--live-read` only for an authorized read of the logged-in app. Neither smoke
 mode sends a message. Live sending requires separate user authorization.
+
+`inspect_conversation(..., include_draft=True)` explicitly reads the current
+draft; draft text is omitted by default. `resume_exact_draft=True` is only for
+an inspected agent-owned failed draft whose exact content matches the original
+non-submitted receipt. Pending/unknown receipts can never use it to resubmit.
+Inline emoji accessibility is reconstructed only for an exact observed structure
+with matching image labels; currently `:smile:` maps to its Unicode character.
+Unsupported transformations fail exact readback rather than relaxing comparison.
+
+### Optional six-hour job
+
+The installed `desktop-schedule-worker.py` and `desktop-schedule-run.ps1` provide
+an explicitly authorized local Windows Task Scheduler integration. Installation
+alone does not register or start a job. Keep the job JSON, sender/recipient,
+message content, state and task registration outside Git.
+
+The private job contains `schema`, `job_id`, `channel_url`, `composer_label`,
+`expected_sender`, `content`, and exactly six timezone-aware `due_times`, each
+one hour apart. Validate it without sending using
+`python desktop-schedule-worker.py --job <private-job.json> --validate`.
+The bootstrap resolves the current central registration and integrity-checked
+payload dynamically; no versioned runtime path is embedded in the task script.
+
+Each slot has one stable request ID. Identity, recipient, composer and empty
+draft checks precede its one send attempt. Unknown delivery permits one read-only
+verification, never another submission. A pending/blocked state, changed plan,
+missed prior slot or failed guard stops the remaining job; no catch-up burst.
+Windows must remain logged in with Discord accessible. The worker does not
+unlock the PC or bypass unavailable input/focus.
 
 ## Legacy personal browser adapter
 
