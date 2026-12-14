@@ -252,6 +252,57 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sent), 1)  # Deduplicated by message id.
         self.assertNotIn('forwarded', await self.service.handle(request(method='read')))
 
+    async def test_forwarding_a_burst_keeps_the_worker_alive_and_trims_to_the_newest(self):
+        import pi_bridge
+        self.ready_state()
+        sent = []
+
+        class FakeBridge:
+            def call(self, tool, arguments):
+                sent.append((tool, arguments))
+                return {}
+
+        original = pi_bridge.Bridge
+        pi_bridge.Bridge = lambda *args, **kwargs: FakeBridge()
+        self.addCleanup(setattr, pi_bridge, 'Bridge', original)
+        state = self.store.load()
+        state.update(forward_enabled=True, forward_session='session-1', enabled=False)
+        self.store.save(state)
+        await tick(self.store, self.call, self.reply, now=1000, initialize=True)
+        self.messages.extend(message(i, text='Burst %d' % i) for i in range(1, 8))  # A seven-message burst.
+        self.assertEqual(await tick(self.store, self.call, self.reply, now=1010), 'watching')
+        self.assertEqual(len(sent), 1)  # One prompt for the whole burst.
+        content = sent[0][1]['content']
+        for index in (3, 4, 5, 6, 7):
+            self.assertIn('them: Burst %d' % index, content)
+        self.assertNotIn('them: Burst 1', content)  # The oldest two are trimmed away.
+        self.assertEqual(self.store.load()['status'], 'watching')  # The watcher survived.
+
+    async def test_a_busy_forwarding_chat_retries_instead_of_killing_the_worker(self):
+        import pi_bridge
+        self.ready_state()
+        attempts = []
+
+        class FakeBridge:
+            def call(self, tool, arguments):
+                attempts.append(tool)
+                raise ValueError('pi_desktop_call_failed')
+
+        original = pi_bridge.Bridge
+        pi_bridge.Bridge = lambda *args, **kwargs: FakeBridge()
+        self.addCleanup(setattr, pi_bridge, 'Bridge', original)
+        state = self.store.load()
+        state.update(forward_enabled=True, forward_session='session-1', enabled=False)
+        self.store.save(state)
+        await tick(self.store, self.call, self.reply, now=1000, initialize=True)
+        self.messages.append(message(1, text='Late'))
+        self.assertEqual(await tick(self.store, self.call, self.reply, now=1010), 'watching')
+        live = self.store.load()
+        self.assertEqual(live['status'], 'watching')  # The watcher survived the failure.
+        self.assertEqual(live['reason'], 'forward_retry_pending')
+        self.assertEqual(live['watermarks'][URL], 123456789012345678)  # Stepped back to the message.
+        self.assertEqual(attempts, ['pi_agent_prompt'])
+
     async def test_forward_action_creates_the_dedicated_chat_once(self):
         import pi_bridge
         self.ready_state()

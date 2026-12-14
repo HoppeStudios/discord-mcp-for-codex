@@ -450,18 +450,29 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
                 live.update(heartbeat=now, status='watching', reason='')
                 store.save(live)
                 continue
-            new = [m for m in messages if int(m['id']) > watermark]
-            live['watermarks'][url] = max(high, watermark)
+            new = [m for m in messages if int(m['id']) > int(watermark)]
+            live['watermarks'][url] = max(high, int(watermark))
             live.update(heartbeat=now, status='watching', reason='')
             store.save(live)  # Advance before model I/O: crashes never catch up.
         if not new:
             continue
+        # A burst is trimmed to the newest messages, never fatal: the watcher must
+        # survive a chatty conversation and keep polling.
         if len(new) > 5:
-            raise ValueError('queue_budget_exceeded')
+            new = new[-5:]
         if live['forward_enabled'] and live['forward_session']:
             fresh = [m for m in new if not own_message(m) and m['id'] not in live['forwarded']]
             if fresh:
-                await forward_to_pi(store, state, url, fresh)
+                try:
+                    await forward_to_pi(store, state, url, fresh)
+                except Exception:
+                    # A busy or unavailable forwarding chat must not kill the watcher:
+                    # step the watermark back so the next tick forwards the same messages.
+                    with store.locked():
+                        retry = store.load()
+                        retry['watermarks'][url] = min(int(watermark), int(fresh[0]['id']) - 1)
+                        retry.update(heartbeat=now, status='watching', reason='forward_retry_pending')
+                        store.save(retry)
         if not live['enabled']:
             continue  # Forwarding only; the reply path belongs to auto-replies.
         newest = new[-1]
