@@ -6,7 +6,7 @@ $env:PSModulePath = (Join-Path $PSHOME 'Modules') + [IO.Path]::PathSeparator + $
 function Write-PrerequisiteReceipt {
     $request = Get-Content -LiteralPath $RequestPath -Raw | ConvertFrom-Json
     if ($request.schema -ne 1 -or $request.id -cne 'org.hoppestudios.discord' -or
-        $request.version -cne '0.2.15-alpha.4' -or $request.action -notin @('install','update') -or
+        $request.version -cne '0.2.15' -or $request.action -notin @('install','update') -or
         $request.operation_id -cnotmatch '^[A-Za-z0-9_-]{1,128}$') { throw 'request_identity_invalid' }
     foreach ($value in @($request.install_root,$request.receipt_path,$request.hub_executable,$request.hub_data_dir)) {
         if (-not [IO.Path]::IsPathRooted($value) -or $value.StartsWith('\\') -or
