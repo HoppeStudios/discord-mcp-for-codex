@@ -30,7 +30,7 @@ def safe_path(value):
     if '..' in path.parts or path.anchor.startswith('\\\\'):
         raise ValueError('local_canonical_path_required')
     for item in (path, *path.parents):
-        if item.exists() and (item.is_symlink() or
+        if item.is_symlink() or (item.exists() and
                 getattr(item.stat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ValueError('reparse_path_refused')
     if str(path.resolve()).casefold() != str(path).casefold():
@@ -49,6 +49,9 @@ def validate_request(obj):
         safe_path(obj.get(key))
     if not Path(obj['hub_executable']).is_file():
         raise ValueError('hub_executable_missing')
+    receipt_path = Path(obj['receipt_path'])
+    if receipt_path in (Path(obj['hub_executable']), Path(obj['install_root']), Path(obj['hub_data_dir'])):
+        raise ValueError('receipt_path_alias_refused')
     return obj
 
 
@@ -117,6 +120,7 @@ def active_payload(root):
 @contextmanager
 def installation_lock(path):
     import msvcrt
+    path = safe_path(str(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a+b') as stream:
         stream.seek(0)
