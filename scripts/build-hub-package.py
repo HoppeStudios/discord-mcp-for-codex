@@ -6,7 +6,7 @@ from pathlib import Path
 import zipfile
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.10-alpha.1'
+VERSION = '0.2.11-alpha.1'
 FILES = (
     'Install-HubPackage.ps1', 'LICENSE', 'desktop_adapter.py', 'desktop_input.py',
     'auto_reply.py', 'auto_reply_runtime.py', 'hub_page.py',
