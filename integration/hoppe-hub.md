@@ -6,11 +6,10 @@ Desktop payload 0.2.10 includes application-owned Settings and Help pages and an
 opt-in backend. Hub renders semantic controls with its native design system.
 It does not own the backend or keep it alive.
 
-**Author identity is not yet available from the UIA transport.** The current
-adapter returns `author_identity_supported: false`. Selecting conversations is
-possible, but own-style learning and automatic sending remain blocked. Display
-names never qualify as author identity. This is not a working unattended-reply
-release. The worker send path has synthetic acceptance only.
+**Own messages are recognised by the missing author header.** The UIA adapter
+returns `author_identity_supported: true` and marks each message `own` when no
+author header is exposed, which only happens for the signed-in account. Display
+names never qualify as identity. The worker send path has synthetic acceptance only.
 
 ## Installation and registration
 

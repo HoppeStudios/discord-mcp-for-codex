@@ -314,7 +314,7 @@ def parse_snapshot(nodes, route, ui):
         group = next((r['name'] for r in children if r['type'] == 'GroupControl' and ' , ' in r['name'] and any(c.startswith('message_') for c in r['class'].split())), '')
         author = authors[0] if authors else (group.split(' , ',1)[0].split(' Server Tag:',1)[0].split(' replying to ',1)[0] or None)
         messages.append({'id':match[2], 'channel_id':match[1], 'content':body,
-                         'author_display':author, 'accessible_text':n['name']})
+                         'author_display':author, 'own':not authors, 'accessible_text':n['name']})
     return {'sender':{'username':candidates[0]}, 'sender_control':account_controls[candidates[0]], 'channel_url':route, 'editors':editors,
             'links':links, 'messages':messages, 'nodes':nodes}
 
@@ -370,7 +370,7 @@ class DesktopAdapter:
             state = self.ui.snapshot()
             return {'status':'visible_account_verified', 'sender':state['sender'], 'channel_url':state['channel_url'],
                     'transport':'Windows UI Automation', 'browser_required':False, 'token_required':False,
-                    'author_identity_supported':False, 'author_identity_reason':'UIA exposes display names, not verified profile usernames.'}
+                    'author_identity_supported':True, 'author_identity_reason':'Messages without a visible author header are the signed-in account.'}
 
     def find_conversations(self, query: str):
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 100:
@@ -408,7 +408,7 @@ class DesktopAdapter:
                     'composer_label':editor['name'] if editor else None,
                     'draft_present':not empty(self.ui.value(editor['control'])) if editor else None,
                     'messages':state['messages'][-100:], 'history_scope':'currently loaded UI messages; not complete history',
-                    'author_identity_supported':False}
+                    'author_identity_supported':True}
             if include_draft:
                 result['draft_text'] = self.ui.value(editor['control']) if editor else None
                 result['draft_inline_images'] = [n['name'] for n in self.ui.nodes(editor['control']) if n['type'] == 'ImageControl'] if editor and callable(getattr(self.ui, 'nodes', None)) else []

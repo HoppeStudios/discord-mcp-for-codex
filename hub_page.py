@@ -134,8 +134,8 @@ def render(snapshot, page_id="settings"):
                 {"type": "toggle", "id": "enabled", "label": "Enable automatic replies"},
                 _text("Automatic sending requires opt-in. Defaults are empty and off; no catchup."),
                 _text("Expected sender: " + (snapshot.get("expected_sender", "") or "Not verified")),
-                _text("Current desktop transport cannot verify message authors. Style learning and "
-                      "automatic sending remain blocked; display names are never accepted as identity."),
+                _text("Own messages are recognised by the missing author header in the desktop UI; "
+                      "display names are never accepted as identity."),
             ]),
             _section("Local model", [
                 {"type": "field", "id": "endpoint", "label": "Local model endpoint",

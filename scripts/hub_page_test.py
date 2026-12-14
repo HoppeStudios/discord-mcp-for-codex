@@ -141,7 +141,7 @@ class HubPageTest(unittest.TestCase):
         text = json.dumps(hub_page.render(state))
         for expected in ["Status: Blocked", "Synthetic author verification failure",
                          "Worker: running", "Style samples: 7",
-                         "Current desktop transport cannot verify message authors", "display names are never accepted as identity"]:
+                         "Own messages are recognised by the missing author header", "display names are never accepted as identity"]:
             self.assertIn(expected, text)
         self.assertNotIn("expected_sender", hub_page.values(state))
         self.assertNotIn("revision", hub_page.values(state))

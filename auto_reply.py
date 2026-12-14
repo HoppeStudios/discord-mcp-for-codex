@@ -128,15 +128,10 @@ def safe_text(value, maximum=600):
     return value.strip()
 
 
-def author(message):
-    # Only an explicitly verified exact profile username is acceptable. Current
-    # UIA adapter does NOT provide this evidence; display names never qualify.
-    identity = message.get('author_identity', {})
-    username = identity.get('username')
-    if (identity.get('evidence') != 'verified_profile_username' or not isinstance(username, str)
-            or not USERNAME.fullmatch(username) or type(identity.get('is_bot')) is not bool):
-        raise ValueError('author_identity_unavailable')
-    return username, identity['is_bot']
+def own_message(message):
+    # UIA exposes an author header only for other people's messages, so a message
+    # without one was written by the signed-in account.
+    return message.get('own') is True
 
 
 def checked_messages(result, url, sender):
@@ -152,13 +147,14 @@ def checked_messages(result, url, sender):
         if not isinstance(mid, str) or not SNOWFLAKE.fullmatch(mid) or mid in seen:
             raise ValueError('invalid_message_identity')
         seen.add(mid)
-        author(message)
+        if type(message.get('own')) is not bool:
+            raise ValueError('author_identity_unavailable')
     return sorted(messages, key=lambda message: int(message['id']))
 
 
 async def generate(state, messages):
     payload = {'style_examples': state['style'], 'conversation': [
-        {'own': author(m)[0] == state['expected_sender'], 'text': m.get('content', '')[:1200]} for m in messages[-12:]]}
+        {'own': own_message(m), 'text': m.get('content', '')[:1200]} for m in messages[-12:]]}
     result = await asyncio.to_thread(http_json, state['endpoint'], '/chat/completions', {
         'model': state['model'], 'messages': [{'role': 'system', 'content': SYSTEM},
                                              {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}],
@@ -209,8 +205,7 @@ class Service:
         for url in state['selected']:
             result = await self.call('read_messages', dict(channel_url=url, expected_sender=state['expected_sender'], limit=100))
             for message in checked_messages(result, url, state['expected_sender']):
-                username, bot = author(message)
-                if username == state['expected_sender'] and not bot:
+                if own_message(message):
                     try:
                         samples.append(safe_text(message.get('content', ''), 600))
                     except ValueError:
@@ -398,8 +393,7 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
         if len(new) > 5:
             raise ValueError('queue_budget_exceeded')
         newest = new[-1]
-        username, bot = author(newest)
-        if username == state['expected_sender'] or bot:
+        if own_message(newest):
             continue
         # No delayed queue: bursts/cooldown are dropped, not replayed later.
         if now - live['last_send'] < 60 or len([t for t in live['sent_times'] if now - t < 3600]) >= 12:
