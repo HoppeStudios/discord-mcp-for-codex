@@ -162,6 +162,56 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await tick(self.store, self.call, self.reply, now=1020)
         self.assertEqual(sum(name == 'send_personal_message' for name, _ in self.calls), 1)
 
+    async def test_forwarding_reaches_pi_chat_once_per_message(self):
+        import pi_bridge
+        self.ready_state()
+        sent = []
+
+        class FakeBridge:
+            def call(self, tool, arguments):
+                sent.append((tool, arguments))
+                return {}
+
+        original = pi_bridge.Bridge
+        pi_bridge.Bridge = lambda *args, **kwargs: FakeBridge()
+        self.addCleanup(setattr, pi_bridge, 'Bridge', original)
+        state = self.store.load()
+        state.update(forward_enabled=True, forward_session='session-1')
+        self.store.save(state)
+        await tick(self.store, self.call, self.reply, now=1000, initialize=True)
+        self.assertEqual(sent, [])  # No history replay on the first tick.
+        self.messages.append(message(1))
+        await tick(self.store, self.call, self.reply, now=1010)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], 'pi_agent_prompt')
+        self.assertEqual(sent[0][1]['sessionId'], 'session-1')
+        self.assertIn('them: Hello', sent[0][1]['content'])
+        self.assertIn('do not send anything to Discord', sent[0][1]['content'])
+        await tick(self.store, self.call, self.reply, now=1020)
+        self.assertEqual(len(sent), 1)  # Deduplicated by message id.
+        self.assertNotIn('forwarded', await self.service.handle(request(method='read')))
+
+    async def test_forward_action_creates_the_dedicated_chat_once(self):
+        import pi_bridge
+        self.ready_state()
+        created = []
+
+        class FakeBridge:
+            def call(self, tool, arguments):
+                created.append(arguments)
+                return {'sessionId': 'session-9'}
+
+        original = pi_bridge.Bridge
+        pi_bridge.Bridge = lambda *args, **kwargs: FakeBridge()
+        self.addCleanup(setattr, pi_bridge, 'Bridge', original)
+        state = await self.service.handle(request(action='forward', revision=0, rid='forward-on'))
+        self.assertTrue(state['forward_enabled'])
+        self.assertEqual(state['forward_session'], 'session-9')
+        await self.service.handle(request(action='forward', revision=1, rid='forward-again'))
+        self.assertEqual(len(created), 1)
+        await self.service.handle(request(action='forward_stop', revision=2, rid='forward-off'))
+        self.assertFalse((await self.service.handle(request(method='read')))['forward_enabled'])
+
     async def test_process_restart_discards_offline_messages(self):
         self.ready_state()
         await tick(self.store, self.call, self.reply, now=1000, initialize=True)

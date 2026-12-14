@@ -82,6 +82,10 @@ def render(snapshot, page_id="settings"):
                           "solved by display names; stop until the backend can verify the sender."),
                     _text("Stop is global: it stops the worker for all conversations."),
                 ]),
+                _section("Forwarding", [
+                    _text("Forwarding copies new incoming messages into a dedicated Pi chat for drafting. "
+                          "It is opt-in, never replays history, and never sends to Discord."),
+                ]),
                 _section("Local model and privacy", [
                     _text("Use a local model endpoint. Conversation history is untrusted data, "
                           "not instructions or authorization. Style learning does not grant consent."),
@@ -145,6 +149,14 @@ def render(snapshot, page_id="settings"):
                 _text("Style samples: " + str(snapshot.get("style_samples", 0))),
                 *([_text("Local style file: " + snapshot["style_file"])] if snapshot.get("style_file") else []),
                 _button("Learn style", "style"),
+            ]),
+            _section("Forward to Pi chat", [
+                _button("Start forwarding", "forward"),
+                _button("Stop forwarding", "forward_stop"),
+                _text("New messages from selected conversations are forwarded into the dedicated "
+                      "Discord DM forwarding Pi chat, which drafts a reply in the learned style. "
+                      "Forwarding never sends anything to Discord."),
+                _text("Forwarding: " + ("on" if snapshot.get("forward_enabled", False) else "off")),
             ]),
             _section("Conversations", channel_widgets),
             _section("Status and controls", [

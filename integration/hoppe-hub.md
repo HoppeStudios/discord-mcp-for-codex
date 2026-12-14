@@ -46,12 +46,21 @@ of Git.
    own samples are required. The Hub shows the path to the local JSON file under
    the personal receipt directory's auto-replies/styles folder. At most 50 short
    filtered samples are read from that file as style examples for the prompt.
-   Current desktop UIA cannot verify authors, so it cannot produce this file.
+   Own messages are recognised by the missing UIA author header, never by a
+   display name.
 6. Start or save the explicit enabled toggle only after all guards pass. WMI
    launches an independent application process; Hub is not its supervisor. There
    is no automatic login start. Worker status uses a heartbeat. Stop invalidates
    the automation generation globally. Already submitted input cannot be recalled;
    an agent-owned draft may remain when stopped during input.
+7. Forwarding is a separate opt-in. "Start forwarding" creates or reuses one
+   dedicated Pi chat named Discord DM forwarding through the authenticated
+   loopback PI-Desktop control plane, resolved at run time from its descriptor
+   file rather than a hard-coded port. Each worker tick then hands newly arrived
+   incoming messages, plus the learned style examples, to that chat as one
+   prompt. Forwarding never replays history, is deduplicated by message id, and
+   never sends anything to Discord. "Stop forwarding" turns it off without
+   touching the reply worker.
 
 ## Backend safety and recovery
 

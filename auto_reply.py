@@ -44,7 +44,8 @@ def defaults():
     return dict(schema=1, revision=0, enabled=False, expected_sender='', endpoint='http://127.0.0.1:8081/v1',
                 model='', models=[], include_servers=False, conversations=[], selected=[], status='disabled',
                 reason='author_identity_unavailable', style_samples=0, style=[], author_identity_supported=False,
-                generation=0, watermarks={}, deliveries={}, operations={}, heartbeat=0, last_send=0, sent_times=[])
+                generation=0, watermarks={}, deliveries={}, operations={}, heartbeat=0, last_send=0, sent_times=[],
+                forward_enabled=False, forward_session='', forwarded={})
 
 
 class Store:
@@ -70,7 +71,7 @@ class Store:
         return self.snapshot_unlocked(state)
 
     def snapshot_unlocked(self, state):
-        public = {k: v for k, v in state.items() if k not in ('style', 'deliveries', 'operations', 'watermarks')}
+        public = {k: v for k, v in state.items() if k not in ('style', 'deliveries', 'operations', 'watermarks', 'forwarded')}
         reference = public.pop('style_file_sha256', None)
         if isinstance(reference, str) and re.fullmatch(r'[0-9a-f]{64}', reference):
             public['style_file'] = str(self.directory / 'styles' / (reference + '.json'))
@@ -165,6 +166,34 @@ async def generate(state, messages):
     return None if value['reply'] is None else safe_text(value['reply'])
 
 
+FORWARD_TITLE = 'Discord DM forwarding'
+
+
+def forward_prompt(name, messages, style):
+    """Text handed to the dedicated Pi chat. It drafts there; it never sends to Discord."""
+    lines = ['New Discord messages in ' + (name or 'a selected conversation') + ':']
+    for message in messages:
+        lines.append(('me: ' if own_message(message) else 'them: ') + str(message.get('content', ''))[:1200])
+    if style:
+        lines.append('Write in the owner style shown by these examples: ' + ' | '.join(style[:8]))
+    lines.append('Draft one short casual reply in the owner style. Answer here only; do not send anything to Discord.')
+    return '\n'.join(lines)
+
+
+async def forward_to_pi(store, state, url, messages):
+    from pi_bridge import Bridge
+    name = next((item['name'] for item in state['conversations'] if item['url'] == url), '')
+    prompt = forward_prompt(name, messages, load_style(store, state))
+    await asyncio.to_thread(Bridge().call, 'pi_agent_prompt',
+                            {'sessionId': state['forward_session'], 'content': prompt})
+    with store.locked():
+        live = store.load()
+        for message in messages:
+            live['forwarded'][message['id']] = state['forward_session']
+        live['forwarded'] = dict(list(live['forwarded'].items())[-200:])
+        store.save(live)
+
+
 class Service:
     def __init__(self, store, call, launch=lambda: None, model_api=http_json):
         self.store, self.call, self.launch, self.model_api = store, call, launch, model_api
@@ -224,6 +253,15 @@ class Service:
             raise ValueError('discover_and_select_model_first')
         if any(item.get('status') == 'pending' for item in state['deliveries'].values()):
             raise ValueError('uncertain_delivery_requires_verification')
+
+    async def forward_start(self, state):
+        if not state['selected']:
+            raise ValueError('select_conversations_first')
+        from pi_bridge import Bridge, ensure_session
+        session = state['forward_session'] or await asyncio.to_thread(
+            ensure_session, Bridge(), FORWARD_TITLE, state['model'])
+        state.update(forward_enabled=True, forward_session=session)
+
 
     async def handle(self, request):
         if (request.get('version') != 1 or request.get('app_id') != APP_ID
@@ -316,7 +354,12 @@ class Service:
                 self.ready(state)
                 state.update(enabled=True, status='starting', generation=state['generation'] + 1)
                 launch = True
+            elif action == 'forward':
+                await self.forward_start(state)
+            elif action == 'forward_stop':
+                state['forward_enabled'] = False
             else:
+                raise ValueError('unknown_action')
                 raise ValueError('unknown_action')
         with self.store.locked():
             live = self.store.load()
@@ -392,6 +435,10 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
             continue
         if len(new) > 5:
             raise ValueError('queue_budget_exceeded')
+        if live['forward_enabled'] and live['forward_session']:
+            fresh = [m for m in new if not own_message(m) and m['id'] not in live['forwarded']]
+            if fresh:
+                await forward_to_pi(store, state, url, fresh)
         newest = new[-1]
         if own_message(newest):
             continue

@@ -72,7 +72,8 @@ class HubPageTest(unittest.TestCase):
         self.assert_contract(page)
         self.assertEqual(page["id"], "settings")
         actions = {w["action"] for w in walk(page["widgets"]) if w["type"] == "button"}
-        self.assertEqual(actions, {"refresh", "models", "style", "start", "stop", "status", "verify"})
+        self.assertEqual(actions, {"refresh", "models", "style", "start", "stop", "status", "verify",
+                                   "forward", "forward_stop"})
         writable = {w["id"] for w in walk(page["widgets"])
                     if w["type"] in {"field", "toggle", "select"}}
         self.assertEqual(writable, set(hub_page.values(snapshot(conversations=[conversation(1001)]))))
