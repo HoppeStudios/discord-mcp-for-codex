@@ -17,7 +17,8 @@ spec.loader.exec_module(installer)
 class InstallerTests(unittest.TestCase):
     def test_markerless_skill_upgrade_preserves_settings_and_pins_launcher(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            # Windows runners may expose TEMP through an 8.3 alias.
+            root = Path(folder).resolve()
             codex = root / 'codex'
             skill = codex / 'skills/discord-messages'
             (skill / 'scripts').mkdir(parents=True)

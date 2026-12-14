@@ -97,7 +97,8 @@ class InstallTests(unittest.TestCase):
     def test_payload_manifest_and_original_receipts_preserved(self):
         installer = load('desktop_installer_fixture', 'install-desktop.py')
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            # Registration fixtures must use the installer's canonical paths.
+            root = Path(temp).resolve()
             old = root / 'old'
             old.mkdir()
             launcher = old / 'launch-desktop.py'

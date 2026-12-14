@@ -222,7 +222,8 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{'DISCORD_BROWSER_HELPER':str(path),'DISCORD_BROWSER_HELPER_SHA256':'0'*64}):
             with self.assertRaisesRegex(RuntimeError,'helper changed'):adapter.load_sender()
     def test_windows_profile_check_uses_utf8_and_preserves_busy_browser(self):
-        cfg={'args':['--profile-path',str(Path(self.temp.name)/'codex-mcp-profile')]}
+        # Match the canonical path used by the production process guard.
+        cfg={'args':['--profile-path',str(Path(self.temp.name).resolve()/'codex-mcp-profile')]}
         command='firefox.exe --profile-path '+cfg['args'][1]+' Žluťoučký'
         result=SimpleNamespace(returncode=0,stdout=json.dumps([command],ensure_ascii=False))
         with patch.object(adapter.subprocess,'run',return_value=result) as run:
