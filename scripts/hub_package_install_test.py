@@ -190,7 +190,7 @@ class PackageTests(unittest.TestCase):
         request_path.write_text(json.dumps(self.request))
         args = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
                 str(ROOT / 'Install-HubPackage.ps1'), '-RequestPath', str(request_path)]
-        env = dict(os.environ, USERPROFILE=str(self.home))
+        env = dict(os.environ, USERPROFILE=str(self.home), PSModulePath=str(self.root / 'foreign-modules'))
         for _ in range(2):
             result = subprocess.run(args, env=env, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
@@ -214,7 +214,7 @@ class PackageTests(unittest.TestCase):
         manifest_path = self.old.parent / 'manifest.json'
         manifest = dict(transport='desktop-uia', python_sha256='0' * 64)
         manifest_path.write_text(json.dumps(manifest))
-        env = dict(os.environ, USERPROFILE=str(self.home))
+        env = dict(os.environ, USERPROFILE=str(self.home), PSModulePath=str(self.root / 'foreign-modules'))
         args = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(entrypoint),
                 '-RequestPath', str(self.root / 'request.json')]
         result = subprocess.run(args, env=env, capture_output=True, timeout=30)
