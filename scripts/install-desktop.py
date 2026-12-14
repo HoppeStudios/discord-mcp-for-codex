@@ -95,10 +95,13 @@ def install(args):
     for name, origin in [('desktop_adapter.py',source/'desktop_adapter.py'), ('desktop_input.py',source/'desktop_input.py'),
                          ('launch-desktop.py',source/'scripts/launch-desktop.py'),
                          ('desktop-schedule-worker.py',source/'scripts/desktop-schedule-worker.py'),
-                         ('desktop-schedule-run.ps1',source/'scripts/desktop-schedule-run.ps1'), ('LICENSE',source/'LICENSE')]:
+                         ('desktop-schedule-run.ps1',source/'scripts/desktop-schedule-run.ps1'),
+                         ('auto_reply.py',source/'auto_reply.py'), ('auto_reply_runtime.py',source/'auto_reply_runtime.py'),
+                         ('hub_page.py',source/'hub_page.py'), ('hub-provider.py',source/'scripts/hub-provider.py'),
+                         ('register-hub.py',source/'scripts/register-hub.py'), ('LICENSE',source/'LICENSE')]:
         shutil.copyfile(origin,dest/name)
-    manifest = {'transport':'desktop-uia', 'version':'0.2.9', 'data_dir':str(data),
-                'files':{name:digest(dest/name) for name in ('desktop_adapter.py','desktop_input.py','launch-desktop.py','desktop-schedule-worker.py','desktop-schedule-run.ps1','LICENSE')},
+    manifest = {'transport':'desktop-uia', 'version':'0.2.10', 'data_dir':str(data),
+                'files':{name:digest(dest/name) for name in ('desktop_adapter.py','desktop_input.py','launch-desktop.py','desktop-schedule-worker.py','desktop-schedule-run.ps1','auto_reply.py','auto_reply_runtime.py','hub_page.py','hub-provider.py','register-hub.py','LICENSE')},
                 'python_sha256':digest(sys.executable), 'dependencies':dependencies}
     (dest/'manifest.json').write_text(json.dumps(manifest,indent=2), 'utf-8')
     for path,before,_ in changes:

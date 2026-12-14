@@ -15,7 +15,7 @@ async def main(args):
             await session.initialize()
             tools = await session.list_tools()
             names = sorted(t.name for t in tools.tools)
-            expected = sorted(['personal_identity','find_conversations','inspect_conversation','read_messages',
+            expected = sorted(['personal_identity','find_conversations','list_conversations','inspect_conversation','read_messages',
                                'prepare_personal_message','send_personal_message','verify_personal_delivery'])
             assert names == expected, names
             output = {'status':'stdio_tools_verified', 'tools':names, 'messages_sent':0}

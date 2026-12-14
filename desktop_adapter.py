@@ -162,13 +162,19 @@ class WindowsUI:
 
     is_empty = staticmethod(empty)
 
+    def input_checkpoint(self, state):
+        checkpoint()
+        check = state.get('_automation_check')
+        if check:
+            check()
+
     def type_text(self, control, content, state):
         from desktop_input import NativeEditorInput
-        NativeEditorInput(self, checkpoint).type_text(control, content, state)
+        NativeEditorInput(self, lambda:self.input_checkpoint(state)).type_text(control, content, state)
 
     def submit_enter(self, control, content, state):
         from desktop_input import NativeEditorInput
-        NativeEditorInput(self, checkpoint).enter(control, content, state)
+        NativeEditorInput(self, lambda:self.input_checkpoint(state)).enter(control, content, state)
 
     def activate_window(self):
         import win32com.client
@@ -225,7 +231,7 @@ class WindowsUI:
 
     def submit_button(self, button, editor, content, state):
         from desktop_input import NativeEditorInput
-        NativeEditorInput(self, checkpoint).button(editor, content, state, lambda:self.invoke(button))
+        NativeEditorInput(self, lambda:self.input_checkpoint(state)).button(editor, content, state, lambda:self.invoke(button))
 
     def enabled(self, control):
         return control.IsEnabled
@@ -291,7 +297,7 @@ def parse_snapshot(nodes, route, ui):
     for n in nodes:
         if n['type'] == 'HyperlinkControl':
             value = ui.value(n['control'])
-            if ROUTE.fullmatch(value) and '/channels/@me/' in value:
+            if ROUTE.fullmatch(value):
                 links.append({'url':value, 'name':n['name'], 'control':n['control']})
     messages = []
     for i, n in enumerate(nodes):
@@ -363,16 +369,33 @@ class DesktopAdapter:
         with self.session():
             state = self.ui.snapshot()
             return {'status':'visible_account_verified', 'sender':state['sender'], 'channel_url':state['channel_url'],
-                    'transport':'Windows UI Automation', 'browser_required':False, 'token_required':False}
+                    'transport':'Windows UI Automation', 'browser_required':False, 'token_required':False,
+                    'author_identity_supported':False, 'author_identity_reason':'UIA exposes display names, not verified profile usernames.'}
 
     def find_conversations(self, query: str):
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 100:
             raise ValueError('Use a recipient name from 1 to 100 characters.')
         with self.session():
             state = self.ui.snapshot()
-            matches = [{k:v for k,v in n.items() if k != 'control'} for n in state['links'] if normal(query.strip()) in normal(n['name'])]
+            matches = [{k:v for k,v in n.items() if k != 'control'} for n in state['links'] if '/channels/@me/' in n['url'] and normal(query.strip()) in normal(n['name'])]
             return {'sender':state['sender'], 'matches':matches[:50], 'current_channel_url':state['channel_url'],
                     'scope':'UI Automation exposed recent DM links only; no match does not prove absence'}
+
+    def list_conversations(self, include_servers=False):
+        if type(include_servers) is not bool:
+            raise ValueError('include_servers must be boolean.')
+        with self.session():
+            state = self.ui.snapshot()
+            found = {}
+            for item in state['links']:
+                if include_servers or '/channels/@me/' in item['url']:
+                    if item['url'] in found and found[item['url']]['name'] != item['name']:
+                        raise RuntimeError('conversation_ambiguous')
+                    found[item['url']] = {k:v for k,v in item.items() if k != 'control'}
+            if len(found) > 80:
+                raise RuntimeError('conversation_budget_exceeded')
+            return {'sender':state['sender'], 'conversations':list(found.values()),
+                    'scope':'Currently UIA-exposed links only; not a complete account inventory.'}
 
     def inspect_conversation(self, channel_url: str, expected_sender: str, include_draft: bool = False):
         valid_route(channel_url)
@@ -384,7 +407,8 @@ class DesktopAdapter:
             result = {'status':'inspected', 'sender':state['sender'], 'channel_url':channel_url,
                     'composer_label':editor['name'] if editor else None,
                     'draft_present':not empty(self.ui.value(editor['control'])) if editor else None,
-                    'messages':state['messages'][-100:], 'history_scope':'currently loaded UI messages; not complete history'}
+                    'messages':state['messages'][-100:], 'history_scope':'currently loaded UI messages; not complete history',
+                    'author_identity_supported':False}
             if include_draft:
                 result['draft_text'] = self.ui.value(editor['control']) if editor else None
                 result['draft_inline_images'] = [n['name'] for n in self.ui.nodes(editor['control']) if n['type'] == 'ImageControl'] if editor and callable(getattr(self.ui, 'nodes', None)) else []
@@ -423,7 +447,24 @@ class DesktopAdapter:
             raise ValueError('Broadcast and encoded mentions are disabled.')
         return hashlib.sha256(json.dumps([url, label, sender, content], ensure_ascii=False).encode()).hexdigest()
 
-    def deliver(self, channel_url, composer_label, expected_sender, content, request_id, prepare=False, verify=False, submit_method='auto', resume_exact_draft=False):
+    def automation_guard(self, generation, request_id, args):
+        if generation is None:
+            if request_id.startswith('auto-'):
+                raise RuntimeError('automation_guard_required')
+            return
+        from auto_reply import Store
+        if type(generation) is not int:
+            raise RuntimeError('invalid_automation_generation')
+        store = Store(self.data_dir / 'auto-replies')
+        with store.locked():
+            state = store.load()
+            reservation = state['deliveries'].get(request_id, {})
+            if (not state['enabled'] or state['generation'] != generation or args['channel_url'] not in state['selected']
+                    or state['expected_sender'] != args['expected_sender'] or reservation.get('status') != 'pending'
+                    or reservation.get('generation') != generation or reservation.get('args') != args):
+                raise RuntimeError('automation_stopped_or_reservation_changed')
+
+    def deliver(self, channel_url, composer_label, expected_sender, content, request_id, prepare=False, verify=False, submit_method='auto', resume_exact_draft=False, automation_generation=None):
         fingerprint = self.validate_send(channel_url, composer_label, expected_sender, content, request_id)
         if submit_method not in ('auto', 'button', 'enter'):
             raise ValueError('submit_method must be auto, button or enter.')
@@ -451,6 +492,11 @@ class DesktopAdapter:
                 raise RuntimeError('draft_present: existing content was preserved.')
             if submit_method == 'button':
                 self.send_control(state)
+            automation_args = dict(channel_url=channel_url, composer_label=composer_label, expected_sender=expected_sender,
+                                   content=content, request_id=request_id)
+            self.automation_guard(automation_generation, request_id, automation_args)
+            if automation_generation is not None:
+                state['_automation_check'] = lambda:self.automation_guard(automation_generation, request_id, automation_args)
             checkpoint()
             if not resume_exact_draft:
                 self.ui.type_text(editor, content, state)
@@ -477,6 +523,9 @@ class DesktopAdapter:
             editor = self.guard(fresh, channel_url, expected_sender, composer_label)
             if self.ui.value(editor) != content:
                 raise RuntimeError('delivery_unknown: draft changed after pending receipt; never resubmit automatically.')
+            self.automation_guard(automation_generation, request_id, automation_args)
+            if automation_generation is not None:
+                fresh['_automation_check'] = lambda:self.automation_guard(automation_generation, request_id, automation_args)
             checkpoint()
             try:
                 if method == 'button':
@@ -623,6 +672,11 @@ def build_server(adapter):
         return await execute(adapter.find_conversations, query)
 
     @server.tool()
+    async def list_conversations(include_servers: bool = False):
+        """List currently UIA-exposed DM and optional server links; never complete discovery."""
+        return await execute(adapter.list_conversations, include_servers)
+
+    @server.tool()
     async def inspect_conversation(channel_url: str, expected_sender: str, include_draft: bool = False):
         """Verify sender, destination, composer, draft presence and loaded messages; optionally read the draft."""
         return await execute(adapter.inspect_conversation, channel_url, expected_sender, include_draft)
@@ -638,9 +692,9 @@ def build_server(adapter):
         return await execute(adapter.deliver, channel_url, composer_label, expected_sender, content, request_id, prepare=True)
 
     @server.tool()
-    async def send_personal_message(channel_url: str, composer_label: str, expected_sender: str, content: str, request_id: str, submit_method: str = 'auto', resume_exact_draft: bool = False):
-        """Send one user-authorized message via an explicit UIA Send button. Never retries pending sends."""
-        return await execute(adapter.deliver, channel_url, composer_label, expected_sender, content, request_id, submit_method=submit_method, resume_exact_draft=resume_exact_draft)
+    async def send_personal_message(channel_url: str, composer_label: str, expected_sender: str, content: str, request_id: str, submit_method: str = 'auto', resume_exact_draft: bool = False, automation_generation: int | None = None):
+        """Send one authorized message via guarded desktop input. Never retries pending sends."""
+        return await execute(adapter.deliver, channel_url, composer_label, expected_sender, content, request_id, submit_method=submit_method, resume_exact_draft=resume_exact_draft, automation_generation=automation_generation)
 
     @server.tool()
     async def verify_personal_delivery(channel_url: str, composer_label: str, expected_sender: str, content: str, request_id: str):

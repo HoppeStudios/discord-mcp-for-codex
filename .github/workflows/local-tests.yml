@@ -1,0 +1,24 @@
+name: Local safety tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  local-tests:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Synthetic Python tests (no Discord or credentials)
+        run: python -B -X utf8 -m unittest discover -s scripts -p '*_test.py'
+      - run: npm test
+      - run: npm run smoke:test
+      - run: git diff --check
