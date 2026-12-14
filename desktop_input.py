@@ -112,10 +112,10 @@ class NativeEditorInput:
         before = self.gui.GetForegroundWindow()
         cursor = self.gui.GetCursorPos()
         try:
-            if self.gui.GetForegroundWindow() != self.ui.hwnd:
-                self.gui.SetForegroundWindow(self.ui.hwnd)
+            # UIA SetFocus is the supported editor activation operation. A background
+            # MCP process is not entitled to force foreground with SetForegroundWindow.
             editor.SetFocus()
-            # Activation can restore the app's old child focus asynchronously.
+            # Allow the app to settle, then independently verify real foreground.
             time.sleep(.15)
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline:
@@ -124,7 +124,7 @@ class NativeEditorInput:
                     break
                 time.sleep(.05)
             if self.gui.GetForegroundWindow() != self.ui.hwnd or not editor.HasKeyboardFocus:
-                raise RuntimeError('editor_focus_unconfirmed: no text or submit input was attempted.')
+                raise RuntimeError('editor_focus_unconfirmed: leave the verified Discord window foreground; no text or submit input was attempted.')
             self.ui.assert_current(state)
             self.checkpoint()
             yield
@@ -145,7 +145,7 @@ class NativeEditorInput:
                 if self.ui.value(editor) == text:
                     return
                 time.sleep(.05)
-            raise RuntimeError('draft_unconfirmed: native editor input did not match; no submission was attempted.')
+            raise RuntimeError('draft_unconfirmed: native editor input did not match (observed_utf16_units=' + str(len(self.ui.value(editor).encode('utf-16-le')) // 2) + ', foreground=' + str(self.gui.GetForegroundWindow() == self.ui.hwnd) + ', editor_focus=' + str(bool(editor.HasKeyboardFocus)) + '); no submission was attempted.')
 
     def enter(self, editor, content, state):
         with self.focused(editor, state):

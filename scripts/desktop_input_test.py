@@ -80,14 +80,14 @@ class NativeTests(unittest.TestCase):
 
     def test_restores_previous_window(self):
         n=self.make()
-        n.gui.GetForegroundWindow.side_effect=[9,7,7,7,7,7]
+        n.gui.GetForegroundWindow.side_effect=[9,7,7,7]
         editor=Mock(IsEnabled=True,IsOffscreen=False,HasKeyboardFocus=True)
         with n.focused(editor,{}): pass
         n.gui.SetForegroundWindow.assert_called_once_with(9)
 
     def test_user_switch_is_not_undone(self):
         n=self.make()
-        n.gui.GetForegroundWindow.side_effect=[9,7,7,7,12]
+        n.gui.GetForegroundWindow.side_effect=[9,7,7,12]
         editor=Mock(IsEnabled=True,IsOffscreen=False,HasKeyboardFocus=True)
         with n.focused(editor,{}): pass
         n.gui.SetForegroundWindow.assert_not_called()
@@ -137,6 +137,30 @@ class NativeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'user_input_busy'):
                 NativeEditorInput.wait_idle(n)
         n.user32.SendInput.assert_not_called()
+
+
+    def test_background_focus_does_not_force_foreground_or_send(self):
+        n=self.make()
+        n.gui.GetForegroundWindow.return_value=9
+        editor=Mock(IsEnabled=True,IsOffscreen=False,HasKeyboardFocus=True)
+        n.send=Mock()
+        with patch('desktop_input.time.monotonic',side_effect=[0,2]), patch('desktop_input.time.sleep'):
+            with self.assertRaisesRegex(RuntimeError,'editor_focus_unconfirmed'):
+                n.type_text(editor,'fixture',{})
+        n.gui.SetForegroundWindow.assert_not_called()
+        n.send.assert_not_called()
+
+    def test_readback_failure_has_no_draft_text_in_error(self):
+        n=self.make()
+        n.focused=lambda *a:contextlib.nullcontext()
+        n.ui.value.side_effect=['','private draft']
+        n.send=Mock()
+        editor=Mock(HasKeyboardFocus=True)
+        with patch('desktop_input.time.monotonic',side_effect=[0,3]):
+            with self.assertRaisesRegex(RuntimeError,'observed_utf16_units=13') as caught:
+                n.type_text(editor,'fixture',{})
+        self.assertNotIn('private draft',str(caught.exception))
+        n.send.assert_called_once()
 
 
 if __name__ == '__main__': unittest.main()

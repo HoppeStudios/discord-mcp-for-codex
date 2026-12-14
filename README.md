@@ -33,11 +33,13 @@ and [prohibits self bots](https://support.discord.com/hc/en-us/articles/11500219
 ## Personal desktop adapter
 
 **Acceptance status:** local safety/stdio tests and live account/history reads
-pass. Live message delivery is not yet verified: Windows refused foreground
-activation from the registered MCP process. Keep this transport experimental
-until exact native draft readback and authorized button/Enter delivery pass.
-The adapter stops on failed activation/readback; it must not retry automatically.
-Leaving the verified Discord window foreground may be required for acceptance.
+pass. Live message delivery is not yet verified: the registered MCP process
+cannot currently activate the editor from the background. Version 0.2.2 uses the
+supported UIA editor SetFocus operation and verifies real foreground independently,
+without forcing foreground activation. Keep this transport experimental until
+exact native draft readback and authorized button/Enter delivery pass.
+The adapter stops on failed focus/readback; it must not retry automatically.
+Leave the verified Discord window foreground for live acceptance.
 
 Use a reviewed Python environment providing `mcp`, `uiautomation`, `comtypes` and
 `pywin32`. The installer downloads nothing. For an existing reviewed personal MCP
