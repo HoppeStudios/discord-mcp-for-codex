@@ -44,8 +44,11 @@ def values(snapshot):
         "model": snapshot.get("model", ""),
     }
     selected = set(snapshot.get("selected", []))
+    style_sources = set(snapshot.get("style_channels", []))
     for conversation in _conversations(snapshot):
-        result[_channel_id(conversation["url"])] = conversation["url"] in selected
+        key = _channel_id(conversation["url"])
+        result[key] = conversation["url"] in selected
+        result["style_" + key] = conversation["url"] in style_sources
     return result
 
 
@@ -131,6 +134,16 @@ def render(snapshot, page_id="settings"):
                                 "label": label})
     if not conversations:
         channel_widgets.append(_text("No conversations available. Open Discord and refresh discovery."))
+    style_widgets = [
+        _text("Learn style reads only your own messages from the conversations chosen here. "
+              "With none chosen it falls back to the conversations selected above."),
+    ]
+    for conversation in conversations:
+        style_widgets.append({"type": "toggle", "id": "style_" + _channel_id(conversation["url"]),
+                              "label": ("DM: " if conversation["kind"] == "dm" else "Server: ")
+                              + (conversation["name"] or conversation["url"])})
+    if not conversations:
+        style_widgets.append(_text("No conversations available. Open Discord and refresh discovery."))
 
     return {
         "id": "settings", "title": "Discord settings", "widgets": [
@@ -148,8 +161,8 @@ def render(snapshot, page_id="settings"):
                 _button("Refresh models", "models"),
                 _text("Style samples: " + str(snapshot.get("style_samples", 0))),
                 *([_text("Local style file: " + snapshot["style_file"])] if snapshot.get("style_file") else []),
-                _button("Learn style", "style"),
             ]),
+            _section("Style sources", style_widgets + [_button("Learn style", "style")]),
             _section("Forward to Pi chat", [
                 _button("Start forwarding", "forward"),
                 _button("Stop forwarding", "forward_stop"),

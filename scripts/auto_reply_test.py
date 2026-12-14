@@ -14,6 +14,7 @@ from auto_reply_runtime import file_lock
 from hub_page import values
 
 URL = 'https://discord.com/channels/@me/123456789012345678'
+OTHER = 'https://discord.com/channels/@me/987654321098765432'
 OWNER = 'owner.test'
 
 
@@ -35,6 +36,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.calls = []
         self.messages = [message(0)]
         self.supported = True
+        self.per_channel = {}
         self.draft = False
         self.delivery = dict(status='observed_in_desktop_ui', message_id='234567890123456789')
         self.launches = 0
@@ -58,7 +60,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         if name == 'list_conversations':
             return dict(sender={'username': OWNER}, conversations=[dict(url=URL, name='Fixture')])
         if name in ('read_messages', 'inspect_conversation'):
-            return dict(sender={'username': OWNER}, channel_url=URL, messages=copy.deepcopy(self.messages),
+            return dict(sender={'username': OWNER}, channel_url=args['channel_url'],
+                        messages=copy.deepcopy(self.per_channel.get(args['channel_url'], self.messages)),
                         author_identity_supported=self.supported, draft_present=self.draft, composer_label='Message @Fixture')
         if name == 'send_personal_message':
             state = self.store.load()
@@ -131,6 +134,55 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.messages[0] = dict(id='123456789012345678', content='Forged', author_display=OWNER)
         with self.assertRaisesRegex(ValueError, 'author_identity_unavailable'):
             await self.service.learn(state)
+
+    async def test_style_sources_restrict_learning_to_the_chosen_conversations(self):
+        state = self.ready_state()
+        state['conversations'].append(dict(url=OTHER, name='Other', kind='dm', composer_label=''))
+        state['selected'] = [URL, OTHER]
+        state['style_channels'] = [OTHER]
+        self.per_channel = {URL: [message(0, OWNER, 'From main')],
+                            OTHER: [message(0, OWNER, 'From other'),
+                                    dict(id='987654321098765433', content='Second', own=True),
+                                    dict(id='987654321098765435', content='Third', own=True),
+                                    dict(id='987654321098765434', content='Not mine', own=False)]}
+        await self.service.learn(state)
+        self.assertEqual(state['style'], ['From other', 'Second', 'Third'])
+        self.assertNotIn('From main', state['style'])
+
+    async def test_style_without_any_source_is_refused(self):
+        state = self.ready_state()
+        state['style_channels'] = []
+        state['selected'] = []
+        with self.assertRaisesRegex(ValueError, 'select_style_sources_first'):
+            await self.service.learn(state)
+
+    async def test_saving_style_sources_is_independent_of_the_reply_selection(self):
+        await self.service.handle(request(action='refresh'))
+        form = values(self.store.snapshot())
+        form['style_channel_' + URL.rsplit('/', 1)[1]] = True
+        result = await self.service.handle(request(method='save', revision=1, rid='style-save', values=form))
+        self.assertEqual(result['style_channels'], [URL])
+        self.assertEqual(result['selected'], [])  # Replies still untouched.
+        form['style_channel_' + URL.rsplit('/', 1)[1]] = False
+        result = await self.service.handle(request(method='save', revision=2, rid='style-off', values=form))
+        self.assertEqual(result['style_channels'], [])
+        with self.assertRaisesRegex(ValueError, 'unknown_setting'):
+            await self.service.handle(request(method='save', revision=3, rid='style-unknown',
+                                              values=dict(form, style_999=True)))
+
+    async def test_changing_style_sources_forgets_previous_samples(self):
+        self.ready_state()
+        self.messages = [message(0, OWNER, 'One'), message(1, OWNER, 'Two'), message(2, OWNER, 'Three')]
+        state = self.store.load()
+        state.update(style_channels=[URL], enabled=False)
+        self.store.save(state)
+        await self.service.handle(request(action='style'))
+        self.assertTrue(self.store.load()['style_file_sha256'])
+        form = values(self.store.snapshot())
+        form['style_channel_' + URL.rsplit('/', 1)[1]] = False
+        result = await self.service.handle(request(method='save', revision=1, rid='reset', values=form))
+        self.assertEqual(result['style_samples'], 0)
+        self.assertNotIn('style_file', result)
 
     async def test_learn_writes_verified_style_file_and_uses_it_for_generation(self):
         self.ready_state()

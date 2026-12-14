@@ -47,8 +47,10 @@ of Git.
    own samples are required. The Hub shows the path to the local JSON file under
    the personal receipt directory's auto-replies/styles folder. At most 50 short
    filtered samples are read from that file as style examples for the prompt.
-   Own messages are recognised by the missing UIA author header, never by a
-   display name.
+   Own messages are recognised by comparing the visible author of each message
+   with the display name of the signed-in account; the author header is only
+   burst grouping. Style sources are a separate per-conversation selection: when
+   none is chosen, learning falls back to the conversations selected for replies.
 6. Start or save the explicit enabled toggle only after all guards pass. WMI
    launches an independent application process; Hub is not its supervisor. There
    is no automatic login start. Worker status uses a heartbeat. Stop invalidates

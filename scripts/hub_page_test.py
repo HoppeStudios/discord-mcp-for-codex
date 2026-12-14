@@ -122,7 +122,24 @@ class HubPageTest(unittest.TestCase):
         self.assertEqual(len(channels(page)), 80)
         self.assertEqual(channels(page)[-1]["id"], "channel_2001")
         self.assertIs(hub_page.values(state)["channel_2001"], True)
-        self.assertEqual(len(hub_page.values(state)), 84)
+        self.assertEqual(len(hub_page.values(state)), 164)
+
+
+    def test_style_sources_are_separate_toggles_from_reply_selection(self):
+        first, second = conversation(1001), conversation(1002)
+        state = snapshot(conversations=[first, second], selected=[first["url"]],
+                         style_channels=[second["url"]])
+        result = hub_page.values(state)
+        self.assertIs(result["style_channel_1002"], True)
+        self.assertIs(result["style_channel_1001"], False)
+        self.assertIs(result["channel_1001"], True)
+        self.assertIs(result["channel_1002"], False)
+        page = hub_page.render(state)
+        self.assert_contract(page)
+        self.assertEqual([w["id"] for w in walk(page["widgets"])
+                          if w.get("id", "").startswith("style_")],
+                         ["style_channel_1001", "style_channel_1002"])
+        self.assertIn("Learn style reads only your own messages", json.dumps(page))
 
     def test_duplicate_and_invalid_ids(self):
         one = conversation(1001)

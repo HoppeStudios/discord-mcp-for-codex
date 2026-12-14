@@ -45,7 +45,7 @@ def defaults():
                 model='', models=[], include_servers=False, conversations=[], selected=[], status='disabled',
                 reason='author_identity_unavailable', style_samples=0, style=[], author_identity_supported=False,
                 generation=0, watermarks={}, deliveries={}, operations={}, heartbeat=0, last_send=0, sent_times=[],
-                forward_enabled=False, forward_session='', forwarded={})
+                forward_enabled=False, forward_session='', forwarded={}, style_channels=[])
 
 
 class Store:
@@ -226,12 +226,13 @@ class Service:
         state['reason'] = '' if state['author_identity_supported'] else 'author_identity_unavailable'
 
     async def learn(self, state):
-        if not state['selected']:
-            raise ValueError('select_conversations_first')
+        sources = state['style_channels'] or state['selected']
+        if not sources:
+            raise ValueError('select_style_sources_first')
         if not state['author_identity_supported']:
             raise ValueError('author_identity_unavailable')
         samples = []
-        for url in state['selected']:
+        for url in sources:
             result = await self.call('read_messages', dict(channel_url=url, expected_sender=state['expected_sender'], limit=100))
             for message in checked_messages(result, url, state['expected_sender']):
                 if own_message(message):
@@ -295,7 +296,9 @@ class Service:
         style_profile = None
         if method == 'save':
             values = request.get('values', {})
-            writable = {'enabled', 'endpoint', 'model', 'include_servers'} | {'channel_' + c['url'].rsplit('/', 1)[1] for c in state['conversations']}
+            writable = ({'enabled', 'endpoint', 'model', 'include_servers'}
+                        | {'channel_' + c['url'].rsplit('/', 1)[1] for c in state['conversations']}
+                        | {'style_channel_' + c['url'].rsplit('/', 1)[1] for c in state['conversations']})
             if not isinstance(values, dict) or set(values) - writable:
                 raise ValueError('unknown_setting')
             for key in ('enabled', 'include_servers'):
@@ -311,12 +314,16 @@ class Service:
             selected = [c['url'] for c in state['conversations'] if values.get('channel_' + c['url'].rsplit('/', 1)[1], c['url'] in state['selected'])]
             if len(selected) > 10 or any('/@me/' not in url for url in selected) and not values['include_servers']:
                 raise ValueError('selection_limit_or_servers_disabled')
-            changed = selected != state['selected'] or endpoint != state['endpoint'] or model != state['model']
+            style_channels = [c['url'] for c in state['conversations']
+                              if values.get('style_channel_' + c['url'].rsplit('/', 1)[1], False)]
+            changed = (selected != state['selected'] or endpoint != state['endpoint']
+                       or model != state['model'] or style_channels != state['style_channels'])
             if changed:
                 state.update(style=[], style_samples=0, watermarks={}, style_file_sha256=None)
             if endpoint != state['endpoint']:
                 state['models'] = []
-            state.update(endpoint=endpoint, model=model, include_servers=values['include_servers'], selected=selected)
+            state.update(endpoint=endpoint, model=model, include_servers=values['include_servers'],
+                         selected=selected, style_channels=style_channels)
             if values['enabled']:
                 self.ready(state)
                 launch = not state['enabled'] or changed
@@ -359,7 +366,6 @@ class Service:
             elif action == 'forward_stop':
                 state['forward_enabled'] = False
             else:
-                raise ValueError('unknown_action')
                 raise ValueError('unknown_action')
         with self.store.locked():
             live = self.store.load()
