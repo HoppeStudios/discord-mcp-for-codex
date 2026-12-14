@@ -1,6 +1,8 @@
 # The Hub verifies release provenance and the complete package before invoking this entrypoint.
 param([Parameter(Mandatory=$true)][string]$RequestPath)
 $ErrorActionPreference = 'Stop'
+# A parent PowerShell 7 process may export an incompatible PSModulePath.
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + [IO.Path]::PathSeparator + $env:PSModulePath
 function Write-PrerequisiteReceipt {
     $request = Get-Content -LiteralPath $RequestPath -Raw | ConvertFrom-Json
     if ($request.schema -ne 1 -or $request.id -cne 'org.hoppestudios.discord' -or
@@ -12,7 +14,7 @@ function Write-PrerequisiteReceipt {
         $check = $value
         while ($check) {
             if (Test-Path -LiteralPath $check) {
-                if ((Get-Item -LiteralPath $check).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'reparse_path_refused' }
+                if ((Get-Item -LiteralPath $check -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'reparse_path_refused' }
             }
             $parent = Split-Path -Parent $check
             if ($parent -eq $check) { break }
@@ -51,7 +53,7 @@ if ($descriptor.args.Count -ne 4 -or $descriptor.args[0] -ne '-B' -or
 }
 $manifestPath = Join-Path (Split-Path -Parent $descriptor.args[3]) 'manifest.json'
 foreach ($path in @($descriptor.command,$descriptorPath,$manifestPath)) {
-    $check = Get-Item -LiteralPath $path
+    $check = Get-Item -LiteralPath $path -Force
     while ($null -ne $check) {
         if ($check.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'reparse_path_refused' }
         $check = if ($check.PSIsContainer) { $check.Parent } else { $check.Directory }
