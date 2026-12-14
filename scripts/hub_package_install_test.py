@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import types
 import unittest
@@ -181,6 +182,50 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(set(archive.namelist()), {'hub-package.json', *builder.FILES})
             for item in manifest['files']:
                 self.assertEqual(item['sha256'], hashlib.sha256(archive.read(item['path'])).hexdigest())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell entrypoint')
+    def test_missing_runtime_receipt_is_safe_and_retryable(self):
+        self.descriptor.unlink()
+        request_path = self.root / 'request.json'
+        request_path.write_text(json.dumps(self.request))
+        args = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
+                str(ROOT / 'Install-HubPackage.ps1'), '-RequestPath', str(request_path)]
+        env = dict(os.environ, USERPROFILE=str(self.home))
+        for _ in range(2):
+            result = subprocess.run(args, env=env, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+            received = json.loads(Path(self.request['receipt_path']).read_text('utf-8-sig'))
+            self.assertEqual(received['status'], 'deferred')
+            self.assertEqual(received['reason'], 'runtime_missing')
+            self.assertEqual(received['operation_id'], self.request['operation_id'])
+        self.assertFalse(Path(self.request['install_root']).exists())
+        self.assertFalse(self.descriptor.exists())
+        self.assertFalse(self.journal.exists())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell entrypoint')
+    def test_bootstrap_verifies_runtime_before_dispatch(self):
+        entrypoint = self.root / 'Install-HubPackage.ps1'
+        entrypoint.write_bytes((ROOT / entrypoint.name).read_bytes())
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        marker = scripts / 'executed'
+        (scripts / 'hub_package_install.py').write_text(
+            "from pathlib import Path\nPath(__file__).with_name('executed').write_text('fixture')\n")
+        manifest_path = self.old.parent / 'manifest.json'
+        manifest = dict(transport='desktop-uia', python_sha256='0' * 64)
+        manifest_path.write_text(json.dumps(manifest))
+        env = dict(os.environ, USERPROFILE=str(self.home))
+        args = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(entrypoint),
+                '-RequestPath', str(self.root / 'request.json')]
+        result = subprocess.run(args, env=env, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'runtime_integrity_mismatch', result.stderr)
+        self.assertFalse(marker.exists())
+        manifest['python_sha256'] = adapter.digest(sys.executable)
+        manifest_path.write_text(json.dumps(manifest))
+        result = subprocess.run(args, env=env, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+        self.assertEqual(marker.read_text(), 'fixture')
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows app adapter uses an OS byte-range lock')
     def test_real_overlap_lock(self):
