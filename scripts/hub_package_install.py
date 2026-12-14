@@ -15,7 +15,7 @@ import tempfile
 import types
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.23'
+VERSION = '0.2.24'
 DEPENDENCIES = ('mcp', 'uiautomation', 'comtypes', 'pywin32')
 
 

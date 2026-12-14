@@ -441,6 +441,45 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(text, payload['messages'][0]['content'])
         self.assertIn(text, payload['messages'][1]['content'])
 
+    async def test_popup_add_and_remove_actions_change_the_selection(self):
+        second = 'https://discord.com/channels/@me/987654321098765432'
+        state = self.ready_state()
+        state.update(conversations=state['conversations'] + [dict(url=second, name='Second', kind='dm', composer_label='')],
+                     style=['Hi'], style_samples=2, watermarks={URL: '5'}, enabled=False)
+        self.store.save(state)
+        added = await self.service.handle(request(action='add:channel_987654321098765432', rid='add'))
+        self.assertEqual(added['selected'], [URL, second])
+        self.assertEqual(added['style_samples'], 0)
+        self.assertNotIn('watermarks', added)
+        removed = await self.service.handle(request(action='remove:channel_123456789012345678', rid='del',
+                                                    revision=added['revision']))
+        self.assertEqual(removed['selected'], [second])
+        with self.assertRaisesRegex(ValueError, 'unknown_conversation'):
+            await self.service.handle(request(action='add:channel_1', rid='bad',
+                                              revision=removed['revision']))
+
+    async def test_popup_selection_stops_at_ten(self):
+        state = self.ready_state()
+        conversations = [dict(url=URL, name='Fixture', kind='dm', composer_label='')]
+        for index in range(10):
+            url = 'https://discord.com/channels/@me/' + str(500000000000000000 + index)
+            conversations.append(dict(url=url, name='C' + str(index), kind='dm', composer_label=''))
+        state.update(conversations=conversations, selected=[c['url'] for c in conversations[:10]], enabled=False)
+        self.store.save(state)
+        extra = conversations[10]['url'].rsplit('/', 1)[1]
+        with self.assertRaisesRegex(ValueError, 'selection_limit'):
+            await self.service.handle(request(action='add:channel_' + extra, rid='over'))
+
+    async def test_filter_action_rerenders_and_search_is_saved_truncated(self):
+        self.ready_state()
+        before = await self.service.handle(request(action='filter', rid='f1'))
+        self.assertEqual(before['conversation_search'], '')
+        saved = await self.service.handle(request(method='save', rid='f2', revision=before['revision'],
+                                                  values=dict(enabled=False, include_servers=False,
+                                                             endpoint='http://127.0.0.1:8081/v1', model='fixture-model',
+                                                             conversation_search='x' * 400)))
+        self.assertEqual(len(saved['conversation_search']), 200)
+        self.assertEqual(values(saved)['conversation_search'], 'x' * 200)
 
 class ValidationTests(unittest.TestCase):
     def test_own_flag_requires_explicit_evidence(self):
@@ -469,6 +508,7 @@ class ValidationTests(unittest.TestCase):
                         self.fail('overlapping worker accepted')
             with file_lock(path):
                 pass
+
 
 
 if __name__ == '__main__':

@@ -45,7 +45,8 @@ def defaults():
                 model='', models=[], include_servers=False, conversations=[], selected=[], status='disabled',
                 reason='author_identity_unavailable', style_samples=0, style=[], author_identity_supported=False,
                 generation=0, watermarks={}, deliveries={}, operations={}, heartbeat=0, last_send=0, sent_times=[],
-                forward_enabled=False, forward_session='', forwarded={}, style_channels=[])
+                forward_enabled=False, forward_session='', forwarded={}, style_channels=[],
+                conversation_search='')
 
 
 class Store:
@@ -238,7 +239,12 @@ class Service:
             url, name = item.get('url', ''), item.get('name', '')
             if not ROUTE.fullmatch(url) or not isinstance(name, str) or not 1 <= len(name) <= 200:
                 raise ValueError('invalid_conversation')
-            conversations.append(dict(url=url, name=name, kind='dm' if '/@me/' in url else 'server', composer_label=''))
+            entry = dict(url=url, name=name, kind='dm' if '/@me/' in url else 'server', composer_label='')
+            for key in ('username', 'nickname', 'avatar_url'):  # Shown only when the transport exposes them.
+                value = item.get(key)
+                if isinstance(value, str) and 1 <= len(value) <= 200:
+                    entry[key] = value
+            conversations.append(entry)
         known = {item['url'] for item in conversations}
         conversations += [item for item in state['conversations'] if item['url'] in state['selected'] and item['url'] not in known]
         if len(conversations) > 80 or len({item['url'] for item in conversations}) != len(conversations):
@@ -318,7 +324,7 @@ class Service:
         style_profile = None
         if method == 'save':
             values = request.get('values', {})
-            writable = ({'enabled', 'endpoint', 'model', 'include_servers'}
+            writable = ({'enabled', 'endpoint', 'model', 'include_servers', 'conversation_search'}
                         | {'channel_' + c['url'].rsplit('/', 1)[1] for c in state['conversations']}
                         | {'style_channel_' + c['url'].rsplit('/', 1)[1] for c in state['conversations']})
             if not isinstance(values, dict) or set(values) - writable:
@@ -326,7 +332,7 @@ class Service:
             for key in ('enabled', 'include_servers'):
                 if type(values.get(key)) is not bool:
                     raise ValueError('boolean_setting_required')
-            for key in writable - {'endpoint', 'model', 'enabled', 'include_servers'}:
+            for key in writable - {'endpoint', 'model', 'enabled', 'include_servers', 'conversation_search'}:
                 if key in values and type(values[key]) is not bool:
                     raise ValueError('boolean_selection_required')
             endpoint = endpoint_url(values.get('endpoint'))
@@ -345,7 +351,8 @@ class Service:
             if endpoint != state['endpoint']:
                 state['models'] = []
             state.update(endpoint=endpoint, model=model, include_servers=values['include_servers'],
-                         selected=selected, style_channels=style_channels)
+                         selected=selected, style_channels=style_channels,
+                         conversation_search=str(values.get('conversation_search') or '')[:200])
             if values['enabled']:
                 self.ready(state)
                 launch = not state['enabled'] or changed
@@ -388,6 +395,25 @@ class Service:
                 launch = True  # Forwarding needs its own watcher even with auto-replies off.
             elif action == 'forward_stop':
                 state['forward_enabled'] = False
+            elif action == 'filter':
+                pass  # The list re-renders from the submitted search value.
+            elif action.startswith('add:') or action.startswith('remove:'):
+                key = action.split(':', 1)[1]
+                url = next((c['url'] for c in state['conversations']
+                            if 'channel_' + c['url'].rsplit('/', 1)[1] == key), '')
+                if not url:
+                    raise ValueError('unknown_conversation')
+                selected = list(state['selected'])
+                if action.startswith('add:'):
+                    if url not in selected:
+                        selected.append(url)
+                elif url in selected:
+                    selected.remove(url)
+                if len(selected) > 10:
+                    raise ValueError('selection_limit')
+                state.update(selected=selected, style=[], style_samples=0,
+                             watermarks={}, generation=state['generation'] + 1)
+                state['status'] = 'starting' if state['enabled'] else 'disabled'
             else:
                 raise ValueError('unknown_action')
         with self.store.locked():

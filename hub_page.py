@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 
 
 MAX_CONVERSATIONS = 80
+MAX_SERVERS = 15  # Recent server chats kept when server discovery is on.
+AVATAR_SIZE = 32
 
 
 def _channel_id(url):
@@ -13,19 +15,36 @@ def _channel_id(url):
     return "channel_" + match.group(1) if match else None
 
 
+def _identity(conversation):
+    """Return the display line for a conversation, with whatever identity the transport exposed."""
+    parts = [conversation["name"] or conversation["url"]]
+    username = conversation.get("username") or ""
+    if username:
+        parts.append("@" + username)
+    nickname = conversation.get("nickname") or ""
+    if nickname and nickname != conversation["name"]:
+        parts.append("nick: " + nickname)
+    return " · ".join(parts)
+
+
 def _conversations(snapshot):
     selected = set(snapshot.get("selected", []))
     candidates = []
     seen = set()
+    servers = 0
     for conversation in snapshot.get("conversations", []):
         url = conversation["url"]
         key = _channel_id(url)
         if not key or key in seen:
             continue
-        if (conversation["kind"] != "dm"
-                and not snapshot.get("include_servers", False)
-                and url not in selected):
+        is_server = conversation["kind"] != "dm"
+        if is_server and not snapshot.get("include_servers", False) and url not in selected:
             continue
+        # Server chats are recent-only: discovery order is Discord's own sidebar order.
+        if is_server and url not in selected:
+            if servers >= MAX_SERVERS:
+                continue
+            servers += 1
         seen.add(key)
         candidates.append(conversation)
     # Reserve room for opted-in conversations, including hidden server channels.
@@ -35,6 +54,16 @@ def _conversations(snapshot):
     return candidates
 
 
+def _filtered(snapshot, conversations):
+    query = str(snapshot.get("conversation_search") or "").strip().casefold()
+    if not query:
+        return conversations
+    return [c for c in conversations
+            if query in (c["name"] or "").casefold()
+            or query in (c.get("username") or "").casefold()
+            or query in (c.get("nickname") or "").casefold()]
+
+
 def values(snapshot):
     """Return only writable, flat settings for the rendered controls."""
     result = {
@@ -42,6 +71,7 @@ def values(snapshot):
         "include_servers": bool(snapshot.get("include_servers", False)),
         "endpoint": snapshot.get("endpoint", ""),
         "model": snapshot.get("model", ""),
+        "conversation_search": snapshot.get("conversation_search", ""),
     }
     selected = set(snapshot.get("selected", []))
     style_sources = set(snapshot.get("style_channels", []))
@@ -64,18 +94,62 @@ def _button(label, action):
     return {"type": "button", "label": label, "action": action}
 
 
+def _avatar(conversation):
+    url = conversation.get("avatar_url") or ""
+    if not url:
+        return []
+    return [{"type": "image", "url": url, "alt": conversation["name"] or "avatar",
+             "size": AVATAR_SIZE}]
+
+
+def _conversation_popup(snapshot, conversations):
+    """The whole on/off surface: one popup window with a self-scrolling add/remove list."""
+    selected = set(snapshot.get("selected", []))
+    children = [
+        {"type": "toggle", "id": "include_servers", "label": "Include server channels"},
+        _text("Server chats are recent-only: at most 15, in Discord's own sidebar order. "
+              "Discovery reads only currently UIA-exposed links, not your whole history."),
+        _button("Refresh conversations", "refresh"),
+        {"type": "field", "id": "conversation_search", "label": "Search name, username or nickname",
+         "secret": False, "help": "Type and press Filter; the list below narrows immediately."},
+        _button("Filter", "filter"),
+    ]
+    available = [c for c in _filtered(snapshot, conversations) if c["url"] not in selected]
+    chosen = [c for c in conversations if c["url"] in selected]
+    children.append(_section("Add a conversation", available and [
+        widget
+        for conversation in available
+        for widget in (*_avatar(conversation),
+                       _text(_identity(conversation)),
+                       _button("＋ " + (conversation["name"] or conversation["url"]),
+                               "add:" + _channel_id(conversation["url"])))
+    ] or [_text("Nothing left to add. Remove one below, or refresh discovery.")]))
+    children.append(_section("Your conversations", chosen and [
+        widget
+        for conversation in chosen
+        for widget in (*_avatar(conversation),
+                       _text(_identity(conversation)),
+                       _button("－ " + (conversation["name"] or conversation["url"]),
+                               "remove:" + _channel_id(conversation["url"])))
+    ] or [_text("None yet. Use ＋ above; it scrolls with this window.")]))
+    children.append(_text(str(len(chosen)) + " of " + str(MAX_CONVERSATIONS) + " selected."))
+    return {"type": "popup", "id": "conversations", "label": "Choose conversations",
+            "title": "Conversations", "widgets": children}
+
+
 def render(snapshot, page_id="settings"):
     """Build a native contract-v1 Page, without mutating the snapshot."""
     if page_id == "help":
         return {
             "id": "help", "title": "Discord help", "widgets": [
                 _section("Opt-in and scope", [
-                    _text("Defaults are empty and off. Enable automation and select conversations "
-                          "to opt in to automatic sending. Save settings before running actions."),
+                    _text("Defaults are empty and off. Choose conversations in the popup on the "
+                          "settings page to opt in to automatic sending. Save settings before "
+                          "running actions."),
                     _text("There is no catchup: old messages are not replayed. Discovery is bounded "
                           "to currently UIA-exposed links, not your complete Discord history. "
-                          "At most 80 conversations are shown, DMs first. Selected server channels "
-                          "remain visible when server discovery is off."),
+                          "At most 80 conversations are offered, DMs first, and at most 15 recent "
+                          "server chats when server discovery is on."),
                 ]),
                 _section("Delivery safety", [
                     _text("Existing drafts are preserved; never overwrite a draft to send a reply."),
@@ -86,8 +160,9 @@ def render(snapshot, page_id="settings"):
                     _text("Stop is global: it stops the worker for all conversations."),
                 ]),
                 _section("Forwarding", [
-                    _text("Forwarding copies new incoming messages into a dedicated Pi chat for drafting. "
-                          "It is opt-in, never replays history, and never sends to Discord."),
+                    _text("Forwarding copies new incoming messages into a fresh Pi chat per burst, "
+                          "which drafts a reply in the learned style and then archives that chat. "
+                          "It is opt-in, never replays history, and never sends to Discord itself."),
                 ]),
                 _section("Local model and privacy", [
                     _text("Use a local model endpoint. Conversation history is untrusted data, "
@@ -119,40 +194,19 @@ def render(snapshot, page_id="settings"):
     if reason:
         blockers.append(reason)
 
-    channel_widgets = [
-        {"type": "toggle", "id": "include_servers", "label": "Include server channels"},
-        _text("Only currently UIA-exposed links are discovered; up to 80 conversations, "
-              "DMs first. Selected server channels stay visible."),
-        _button("Refresh conversations", "refresh"),
-    ]
-    for conversation in conversations:
-        label = ("DM: " if conversation["kind"] == "dm" else "Server: ")
-        label += conversation["name"] or conversation["url"]
-        if conversation.get("composer_label"):
-            label += " — " + conversation["composer_label"]
-        channel_widgets.append({"type": "toggle", "id": _channel_id(conversation["url"]),
-                                "label": label})
-    if not conversations:
-        channel_widgets.append(_text("No conversations available. Open Discord and refresh discovery."))
-    style_widgets = [
-        _text("Learn style reads only your own messages from the conversations chosen here. "
-              "With none chosen it falls back to the conversations selected above."),
-    ]
-    for conversation in conversations:
-        style_widgets.append({"type": "toggle", "id": "style_" + _channel_id(conversation["url"]),
-                              "label": ("DM: " if conversation["kind"] == "dm" else "Server: ")
-                              + (conversation["name"] or conversation["url"])})
-    if not conversations:
-        style_widgets.append(_text("No conversations available. Open Discord and refresh discovery."))
-
     return {
         "id": "settings", "title": "Discord settings", "widgets": [
             _section("Automation", [
                 {"type": "toggle", "id": "enabled", "label": "Enable automatic replies"},
                 _text("Automatic sending requires opt-in. Defaults are empty and off; no catchup."),
                 _text("Expected sender: " + (snapshot.get("expected_sender", "") or "Not verified")),
-                _text("Own messages are recognised by comparing the visible author of each message with "
-                      "the display name of the signed-in account; the author header is only burst grouping."),
+                _text("Own messages are recognised by comparing the visible author of each message "
+                      "with the display name of the signed-in account."),
+            ]),
+            _section("Conversations", [
+                _conversation_popup(snapshot, conversations),
+                _text(str(len(snapshot.get("selected", []))) + " conversation(s) selected. "
+                      "Open the window to add or remove them."),
             ]),
             _section("Local model", [
                 {"type": "field", "id": "endpoint", "label": "Local model endpoint",
@@ -162,16 +216,18 @@ def render(snapshot, page_id="settings"):
                 _text("Style samples: " + str(snapshot.get("style_samples", 0))),
                 *([_text("Local style file: " + snapshot["style_file"])] if snapshot.get("style_file") else []),
             ]),
-            _section("Style sources", style_widgets + [_button("Learn style", "style")]),
+            _section("Style", [
+                _text("Learn style reads only your own messages from your selected conversations."),
+                _button("Learn style", "style"),
+            ]),
             _section("Forward to Pi chat", [
                 _button("Start forwarding", "forward"),
                 _button("Stop forwarding", "forward_stop"),
-                _text("New messages from selected conversations are forwarded into the dedicated "
-                      "Discord DM forwarding Pi chat, which drafts a reply in the learned style. "
-                      "Forwarding never sends anything to Discord."),
+                _text("New messages from selected conversations open a fresh Discord DM forwarding "
+                      "Pi chat, which drafts a reply in the learned style, sends it and archives "
+                      "that chat. Forwarding never sends anything to Discord by itself."),
                 _text("Forwarding: " + ("on" if snapshot.get("forward_enabled", False) else "off")),
             ]),
-            _section("Conversations", channel_widgets),
             _section("Status and controls", [
                 _text("Status: " + status),
                 _text("Worker: " + ("running" if snapshot.get("worker_running", False) else "stopped")),

@@ -10,19 +10,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hub_page
 
 
-def conversation(number, kind="dm"):
+def conversation(number, kind="dm", **identity):
     parent = "@me" if kind == "dm" else "9000"
-    return {"url": f"https://discord.com/channels/{parent}/{number}",
-            "name": f"Synthetic {number}", "kind": kind,
-            "composer_label": "Synthetic composer"}
+    result = {"url": f"https://discord.com/channels/{parent}/{number}",
+              "name": f"Synthetic {number}", "kind": kind,
+              "composer_label": "Synthetic composer"}
+    result.update(identity)
+    return result
 
 
 def snapshot(**changes):
     result = {"revision": 0, "enabled": False, "expected_sender": "",
               "endpoint": "", "model": "", "models": [],
               "include_servers": False, "conversations": [], "selected": [],
-              "status": "", "reason": "", "style_samples": 0,
-              "worker_running": False}
+              "conversation_search": "", "status": "", "reason": "",
+              "style_samples": 0, "worker_running": False}
     result.update(changes)
     return result
 
@@ -31,11 +33,15 @@ def walk(widgets):
     for widget in widgets:
         yield widget
         yield from walk(widget.get("children", []))
+        yield from walk(widget.get("widgets", []))
 
 
-def channels(page):
-    return [w for w in walk(page["widgets"])
-            if w.get("id", "").startswith("channel_")]
+def popups(page):
+    return [w for w in walk(page["widgets"]) if w["type"] == "popup"]
+
+
+def buttons(page):
+    return [w for w in walk(page["widgets"]) if w["type"] == "button"]
 
 
 class HubPageTest(unittest.TestCase):
@@ -48,6 +54,8 @@ class HubPageTest(unittest.TestCase):
             "toggle": {"type", "id", "label"},
             "select": {"type", "id", "label", "options"},
             "button": {"type", "label", "action"},
+            "popup": {"type", "id", "label", "title", "widgets"},
+            "image": {"type", "url", "alt", "size"},
         }
         widgets = list(walk(page["widgets"]))
         self.assertLessEqual(len(widgets), 500)
@@ -56,7 +64,7 @@ class HubPageTest(unittest.TestCase):
             self.assertIn(widget["type"], shapes)
             self.assertEqual(set(widget), shapes[widget["type"]])
             for key, value in widget.items():
-                if key not in {"children", "options", "secret"}:
+                if key not in {"children", "widgets", "options", "secret", "size"}:
                     self.assertIsInstance(value, str)
             if "id" in widget:
                 ids.append(widget["id"])
@@ -64,6 +72,9 @@ class HubPageTest(unittest.TestCase):
                 self.assertTrue(all(isinstance(v, str) for v in widget["options"]))
             if widget["type"] == "field":
                 self.assertIs(widget["secret"], False)
+            if widget["type"] == "image":
+                self.assertIsInstance(widget["size"], int)
+                self.assertGreater(widget["size"], 0)
         self.assertEqual(len(ids), len(set(ids)))
         json.dumps(page, allow_nan=False)
 
@@ -71,81 +82,93 @@ class HubPageTest(unittest.TestCase):
         page = hub_page.render(snapshot(conversations=[conversation(1001)]))
         self.assert_contract(page)
         self.assertEqual(page["id"], "settings")
-        actions = {w["action"] for w in walk(page["widgets"]) if w["type"] == "button"}
-        self.assertEqual(actions, {"refresh", "models", "style", "start", "stop", "status", "verify",
-                                   "forward", "forward_stop"})
+        actions = {w["action"] for w in buttons(page)}
+        self.assertEqual(actions, {"refresh", "models", "style", "start", "stop", "status",
+                                   "verify", "forward", "forward_stop", "filter",
+                                   "add:channel_1001"})
         writable = {w["id"] for w in walk(page["widgets"])
                     if w["type"] in {"field", "toggle", "select"}}
-        self.assertEqual(writable, set(hub_page.values(snapshot(conversations=[conversation(1001)]))))
+        self.assertEqual(writable, {"enabled", "include_servers", "conversation_search",
+                                    "endpoint", "model"})
 
     def test_empty_off_defaults(self):
-        expected = {"enabled": False, "include_servers": False, "endpoint": "", "model": ""}
+        expected = {"enabled": False, "include_servers": False, "endpoint": "", "model": "",
+                    "conversation_search": ""}
         self.assertEqual(hub_page.values({}), expected)
         self.assertEqual(hub_page.values(snapshot()), expected)
         page = hub_page.render({})
         self.assert_contract(page)
-        self.assertEqual(channels(page), [])
         text = json.dumps(page)
-        self.assertIn("No conversations available", text)
+        self.assertIn("Nothing left to add", text)
         self.assertIn("Automation is off", text)
         self.assertIn("No conversations selected", text)
 
-    def test_ids_survive_rename_and_reordering(self):
+    def test_conversations_live_in_one_popup_window(self):
+        first, second = conversation(1001), conversation(1002)
+        page = hub_page.render(snapshot(conversations=[first, second],
+                                        selected=[first["url"]]))
+        self.assert_contract(page)
+        found = popups(page)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["id"], "conversations")
+        self.assertEqual(found[0]["label"], "Choose conversations")
+        actions = [w["action"] for w in buttons(found[0])]
+        self.assertEqual(actions, ["refresh", "filter", "add:channel_1002", "remove:channel_1001"])
+
+    def test_add_remove_round_trip_keeps_selection_stable(self):
         first, second = conversation(1001), conversation(1002)
         state = snapshot(conversations=[first, second], selected=[second["url"]])
         before = hub_page.values(state)
         first["name"] = "Renamed synthetic conversation"
         state["conversations"].reverse()
         self.assertEqual(hub_page.values(state), before)
-        self.assertEqual({w["id"] for w in channels(hub_page.render(state))},
-                         {"channel_1001", "channel_1002"})
         self.assertIs(before["channel_1001"], False)
         self.assertIs(before["channel_1002"], True)
 
-    def test_dm_first_servers_opt_in_and_selected_retained(self):
-        server, dm, hidden = conversation(2001, "server"), conversation(1001), conversation(2002, "server")
-        state = snapshot(conversations=[server, dm, hidden], selected=[server["url"]])
-        self.assertEqual([w["id"] for w in channels(hub_page.render(state))],
-                         ["channel_1001", "channel_2001"])
-        self.assertIs(hub_page.values(state)["channel_2001"], True)
-        self.assertNotIn("channel_2002", hub_page.values(state))
-        state["include_servers"] = True
-        self.assertEqual([w["id"] for w in channels(hub_page.render(state))],
-                         ["channel_1001", "channel_2001", "channel_2002"])
+    def test_server_chats_are_capped_at_fifteen_recent(self):
+        servers = [conversation(n, "server") for n in range(2001, 2031)]
+        state = snapshot(conversations=servers, include_servers=True)
+        offered = hub_page._conversations(state)
+        self.assertEqual(len(offered), hub_page.MAX_SERVERS)
+        self.assertEqual([c["url"] for c in offered], [c["url"] for c in servers[:15]])
+        state["include_servers"] = False
+        self.assertEqual(hub_page._conversations(state), [])
+        selected = conversation(2020, "server")
+        state = snapshot(conversations=servers, selected=[selected["url"]])
+        self.assertIn(selected["url"], [c["url"] for c in hub_page._conversations(state)])
 
-    def test_bound_and_selected_priority(self):
-        options = [conversation(n) for n in range(1000, 1200)]
-        selected = conversation(2001, "server")
-        state = snapshot(conversations=options + [selected], selected=[selected["url"]])
-        page = hub_page.render(state)
-        self.assert_contract(page)
-        self.assertEqual(len(channels(page)), 80)
-        self.assertEqual(channels(page)[-1]["id"], "channel_2001")
-        self.assertIs(hub_page.values(state)["channel_2001"], True)
-        self.assertEqual(len(hub_page.values(state)), 164)
+    def test_search_matches_display_name_username_and_nickname(self):
+        by_name = conversation(1001, name="Alpha Person")
+        by_username = conversation(1002, username="beta_tag")
+        by_nickname = conversation(1003, name="Gamma", nickname="gg-nick")
+        other = conversation(1004, name="Delta")
+        state = snapshot(conversations=[by_name, by_username, by_nickname, other])
+        for query, expected in [("alpha", ["1001"]), ("BETA_TAG", ["1002"]),
+                                ("gg-nick", ["1003"]), ("nothing", [])]:
+            with self.subTest(query=query):
+                state["conversation_search"] = query
+                found = hub_page._filtered(state, hub_page._conversations(state))
+                self.assertEqual([c["url"].rsplit("/", 1)[1] for c in found], expected)
 
-
-    def test_style_sources_are_separate_toggles_from_reply_selection(self):
-        first, second = conversation(1001), conversation(1002)
-        state = snapshot(conversations=[first, second], selected=[first["url"]],
-                         style_channels=[second["url"]])
-        result = hub_page.values(state)
-        self.assertIs(result["style_channel_1002"], True)
-        self.assertIs(result["style_channel_1001"], False)
-        self.assertIs(result["channel_1001"], True)
-        self.assertIs(result["channel_1002"], False)
-        page = hub_page.render(state)
-        self.assert_contract(page)
-        self.assertEqual([w["id"] for w in walk(page["widgets"])
-                          if w.get("id", "").startswith("style_")],
-                         ["style_channel_1001", "style_channel_1002"])
-        self.assertIn("Learn style reads only your own messages", json.dumps(page))
+    def test_identity_line_and_avatar_render_when_transport_supplies_them(self):
+        full = conversation(1001, name="Ana", username="ana_tag",
+                            nickname="Anička", avatar_url="https://cdn/ana.png")
+        bare = conversation(1002)
+        page = hub_page.render(snapshot(conversations=[full, bare]))
+        text = json.dumps(page, ensure_ascii=False)
+        self.assertIn("Ana · @ana_tag · nick: Anička", text)
+        self.assertIn("Ana · @ana_tag · nick: Anička", text)
+        images = [w for w in walk(page["widgets"]) if w["type"] == "image"]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0]["url"], "https://cdn/ana.png")
+        self.assertEqual(images[0]["size"], hub_page.AVATAR_SIZE)
 
     def test_duplicate_and_invalid_ids(self):
         one = conversation(1001)
         invalid = dict(one, url="https://discord.com/channels/@me/not-a-number")
         state = snapshot(conversations=[one, copy.deepcopy(one), invalid])
-        self.assertEqual([w["id"] for w in channels(hub_page.render(state))], ["channel_1001"])
+        actions = [w["action"] for w in buttons(hub_page.render(state))]
+        self.assertEqual([a for a in actions if a.startswith("add:")], ["add:channel_1001"])
 
     def test_models_keep_current_without_changing_selection(self):
         state = snapshot(model="synthetic-current", models=["synthetic-other", "synthetic-other"])
@@ -159,7 +182,8 @@ class HubPageTest(unittest.TestCase):
         text = json.dumps(hub_page.render(state))
         for expected in ["Status: Blocked", "Synthetic author verification failure",
                          "Worker: running", "Style samples: 7",
-                         "Own messages are recognised by comparing the visible author", "the display name of the signed-in account"]:
+                         "Own messages are recognised by comparing the visible author",
+                         "the display name of the signed-in account"]:
             self.assertIn(expected, text)
         self.assertNotIn("expected_sender", hub_page.values(state))
         self.assertNotIn("revision", hub_page.values(state))
@@ -171,7 +195,8 @@ class HubPageTest(unittest.TestCase):
         text = json.dumps(page).lower()
         for expected in ["empty and off", "automatic sending", "no catchup", "uia-exposed",
                          "drafts are preserved", "verify, never resend", "untrusted data",
-                         "local model", "secrets", "not solved by display names"]:
+                         "local model", "secrets", "not solved by display names",
+                         "15 recent server chats"]:
             self.assertIn(expected, text)
         self.assertFalse(any(w["type"] == "button" for w in walk(page["widgets"])))
 
