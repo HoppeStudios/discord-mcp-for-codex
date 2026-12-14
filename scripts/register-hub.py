@@ -10,7 +10,7 @@ import tempfile
 APP_ID = 'org.hoppestudios.discord'
 
 
-def register(hh, descriptor_path):
+def register(hh, descriptor_path, data_directory=None):
     descriptor = json.loads(Path(descriptor_path).read_text('utf-8'))
     if descriptor.get('id') != 'discord_personal' or descriptor.get('enabled') is False:
         raise ValueError('Personal MCP registration unavailable.')
@@ -25,7 +25,10 @@ def register(hh, descriptor_path):
         if hashlib.sha256((root / name).read_bytes()).hexdigest() != manifest['files'][name]:
             raise ValueError('Installed provider integrity changed.')
     def cli(*arguments):
-        result = subprocess.run([str(hh), *arguments], capture_output=True, text=True, encoding='utf-8', timeout=120)
+        prefix = [str(hh)]
+        if data_directory is not None:
+            prefix += ['--data-dir', str(data_directory)]
+        result = subprocess.run([*prefix, *arguments], capture_output=True, text=True, encoding='utf-8', timeout=120)
         if result.returncode:
             raise ValueError('Hub CLI refused the operation; inspect entry state before retrying.')
         return json.loads(result.stdout)
@@ -61,5 +64,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--hh', type=Path, default=Path(os.environ['LOCALAPPDATA']) / 'Programs/HoppeHub/hh.exe')
     parser.add_argument('--descriptor', type=Path, default=Path.home() / '.agents/servers/discord_personal.json')
+    parser.add_argument('--data-dir', type=Path)
     arguments = parser.parse_args()
-    print(json.dumps(register(arguments.hh, arguments.descriptor)))
+    print(json.dumps(register(arguments.hh, arguments.descriptor, arguments.data_dir)))
