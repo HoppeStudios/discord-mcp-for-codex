@@ -34,9 +34,11 @@ and [prohibits self bots](https://support.discord.com/hc/en-us/articles/11500219
 
 **Acceptance status:** local safety/stdio tests and live account/history reads
 pass. Live message delivery is not yet verified: the registered MCP process
-cannot currently activate the editor from the background. Version 0.2.2 uses the
-supported UIA editor SetFocus operation and verifies real foreground independently,
-without forcing foreground activation. Keep this transport experimental until
+cannot currently activate the editor from the background. Version 0.2.4 uses
+standard Windows COM AppActivate by verified process ID followed by top-level and
+editor UIA SetFocus, then independently verifies real foreground. The actual MCP
+runtime returned window_activation_refused before input. No input-thread attachment,
+synthetic activation shortcuts or transport fallback is used. Keep this experimental until
 exact native draft readback and authorized button/Enter delivery pass.
 The adapter stops on failed focus/readback; it must not retry automatically.
 Leave the verified Discord window foreground for live acceptance.

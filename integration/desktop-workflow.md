@@ -26,8 +26,10 @@ Do not use the legacy browser adapter as fallback.
    mouse input is used. Newlines use Shift+Enter. `submit_method` may be `auto`,
    `button`, or `enter`: auto prefers the accessible Send button and otherwise
    uses guarded Enter. Discord Appearance → Chat Box can expose the Send button.
-   UIA SetFocus is used for activation, never forced foreground activation. If
-   Windows refuses focus, leave the verified Discord window foreground before
+   Standard Windows COM AppActivate targets only the verified process ID,
+   followed by top-level/editor UIA SetFocus. Real foreground is independently
+   checked. No synthetic activation shortcut or input-thread attachment is used.
+   If Windows refuses activation, leave the verified Discord window foreground before
    retrying the original non-submitted request; do not loop activation attempts.
    Failed focus or exact draft readback stops submission; partial input is never
    repeated and only accepted key-down events receive cleanup key-up events.

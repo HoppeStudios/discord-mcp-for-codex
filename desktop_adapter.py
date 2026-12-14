@@ -152,6 +152,15 @@ class WindowsUI:
         from desktop_input import NativeEditorInput
         NativeEditorInput(self, checkpoint).enter(control, content, state)
 
+    def activate_window(self):
+        import win32com.client
+        import win32process
+        # connect() already checked this exact HWND's executable and publisher.
+        _, pid = win32process.GetWindowThreadProcessId(self.hwnd)
+        checkpoint()
+        if not win32com.client.Dispatch('WScript.Shell').AppActivate(pid):
+            raise RuntimeError('window_activation_refused: Windows did not activate the verified Discord process; no input was attempted.')
+
     def enabled(self, control):
         return control.IsEnabled
 

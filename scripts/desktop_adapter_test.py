@@ -369,5 +369,38 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mutated, [])
 
 
+class WindowActivationTests(unittest.TestCase):
+    def activation(self, allowed):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from desktop_adapter import WindowsUI
+        shell=Mock()
+        shell.AppActivate.return_value=allowed
+        dispatch=Mock(return_value=shell)
+        client=SimpleNamespace(Dispatch=dispatch)
+        process=SimpleNamespace(GetWindowThreadProcessId=Mock(return_value=(123,456)))
+        ui=WindowsUI.__new__(WindowsUI)
+        ui.hwnd=7
+        modules={'win32com':SimpleNamespace(client=client),'win32com.client':client,'win32process':process}
+        return ui,shell,dispatch,process,modules
+
+    def test_activation_uses_only_verified_window_pid(self):
+        ui,shell,dispatch,process,modules=self.activation(True)
+        with patch.dict(sys.modules,modules):
+            ui.activate_window()
+        process.GetWindowThreadProcessId.assert_called_once_with(7)
+        dispatch.assert_called_once_with('WScript.Shell')
+        shell.AppActivate.assert_called_once_with(456)
+        shell.SendKeys.assert_not_called()
+
+    def test_windows_refusal_is_not_ignored(self):
+        ui,shell,dispatch,process,modules=self.activation(False)
+        with patch.dict(sys.modules,modules):
+            with self.assertRaisesRegex(RuntimeError,'window_activation_refused'):
+                ui.activate_window()
+        shell.AppActivate.assert_called_once_with(456)
+        shell.SendKeys.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -112,8 +112,11 @@ class NativeEditorInput:
         before = self.gui.GetForegroundWindow()
         cursor = self.gui.GetCursorPos()
         try:
-            # UIA SetFocus is the supported editor activation operation. A background
-            # MCP process is not entitled to force foreground with SetForegroundWindow.
+            # Use Windows' supported application activation by the verified PID,
+            # not keyboard shortcuts or an input-thread attachment workaround.
+            if self.gui.GetForegroundWindow() != self.ui.hwnd:
+                self.ui.activate_window()
+            self.ui.root.SetFocus()
             editor.SetFocus()
             # Allow the app to settle, then independently verify real foreground.
             time.sleep(.15)

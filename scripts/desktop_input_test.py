@@ -13,7 +13,7 @@ class NativeTests(unittest.TestCase):
     def make(self):
         n = NativeEditorInput.__new__(NativeEditorInput)
         n.checkpoint = Mock()
-        n.ui = SimpleNamespace(hwnd=7, assert_current=Mock(), value=Mock(return_value=''), is_empty=lambda x:not x)
+        n.ui = SimpleNamespace(hwnd=7, root=Mock(), activate_window=Mock(), assert_current=Mock(), value=Mock(return_value=''), is_empty=lambda x:not x)
         n.gui = Mock()
         n.gui.GetForegroundWindow.return_value = 7
         n.gui.GetCursorPos.return_value = (1, 2)
@@ -80,16 +80,19 @@ class NativeTests(unittest.TestCase):
 
     def test_restores_previous_window(self):
         n=self.make()
-        n.gui.GetForegroundWindow.side_effect=[9,7,7,7]
+        n.gui.GetForegroundWindow.return_value=9
         editor=Mock(IsEnabled=True,IsOffscreen=False,HasKeyboardFocus=True)
+        editor.SetFocus.side_effect=lambda:setattr(n.gui.GetForegroundWindow,'return_value',7)
         with n.focused(editor,{}): pass
         n.gui.SetForegroundWindow.assert_called_once_with(9)
 
     def test_user_switch_is_not_undone(self):
         n=self.make()
-        n.gui.GetForegroundWindow.side_effect=[9,7,7,12]
+        n.gui.GetForegroundWindow.return_value=9
         editor=Mock(IsEnabled=True,IsOffscreen=False,HasKeyboardFocus=True)
-        with n.focused(editor,{}): pass
+        editor.SetFocus.side_effect=lambda:setattr(n.gui.GetForegroundWindow,'return_value',7)
+        with n.focused(editor,{}):
+            n.gui.GetForegroundWindow.return_value=12
         n.gui.SetForegroundWindow.assert_not_called()
 
     def test_existing_draft_preserved(self):
@@ -161,6 +164,18 @@ class NativeTests(unittest.TestCase):
                 n.type_text(editor,'fixture',{})
         self.assertNotIn('private draft',str(caught.exception))
         n.send.assert_called_once()
+
+
+    def test_activation_refused_never_types(self):
+        n=self.make()
+        n.gui.GetForegroundWindow.return_value=9
+        n.ui.activate_window.side_effect=RuntimeError('window_activation_refused')
+        n.send=Mock()
+        editor=Mock(IsEnabled=True,IsOffscreen=False)
+        with self.assertRaisesRegex(RuntimeError,'window_activation_refused'):
+            n.type_text(editor,'fixture',{})
+        editor.SetFocus.assert_not_called()
+        n.send.assert_not_called()
 
 
 if __name__ == '__main__': unittest.main()

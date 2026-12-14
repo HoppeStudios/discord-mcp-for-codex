@@ -95,7 +95,7 @@ def install(args):
     for name, origin in [('desktop_adapter.py',source/'desktop_adapter.py'), ('desktop_input.py',source/'desktop_input.py'),
                          ('launch-desktop.py',source/'scripts/launch-desktop.py'), ('LICENSE',source/'LICENSE')]:
         shutil.copyfile(origin,dest/name)
-    manifest = {'transport':'desktop-uia', 'version':'0.2.2', 'data_dir':str(data),
+    manifest = {'transport':'desktop-uia', 'version':'0.2.4', 'data_dir':str(data),
                 'files':{name:digest(dest/name) for name in ('desktop_adapter.py','desktop_input.py','launch-desktop.py','LICENSE')},
                 'python_sha256':digest(sys.executable), 'dependencies':dependencies}
     (dest/'manifest.json').write_text(json.dumps(manifest,indent=2), 'utf-8')
