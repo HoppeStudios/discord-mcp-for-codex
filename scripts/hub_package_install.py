@@ -206,7 +206,7 @@ def execute(request, source, home=None, local=None):
                     configs[kind] = str(path)
         installer.updated_descriptor(descriptor_before, old, destination / 'launch-desktop.py', runtime)
         if active_payload(old.parent):
-            result = receipt(request, 'deferred', old.parent, 'active_payload')
+            result = receipt(request, 'deferred', old.parent, 'app_active')
             atomic_json(journal_path, dict(binding=binding, phase='deferred', receipt=result))
             atomic_json(request['receipt_path'], result)
             return result
