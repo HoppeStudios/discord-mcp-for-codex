@@ -1,11 +1,15 @@
 # Discord MCP for Codex
 
-A local stdio MCP integration with two explicit senders. **Personal account
-messages use the Discord web UI through the dedicated Firefox profile by
-default.** Bot API tools remain available only when the bot is explicitly chosen.
-Neither mode extracts a personal account token. The browser adapter is not an
-official personal account API. No telemetry, scheduled sender or startup updater
-is installed.
+[Source](https://github.com/HoppeStudios/discord-mcp-for-codex) ·
+[Releases](https://github.com/HoppeStudios/discord-mcp-for-codex/releases) ·
+[Donate](https://ko-fi.com/hoppestudios)
+
+A local stdio MCP integration with two explicit senders. **Personal messages use
+Windows UI Automation against the installed Discord desktop app by default.**
+Bot API tools are used only when explicitly selected. No personal token, private
+account store, account API, CDP or injected JavaScript is used. No telemetry or
+startup updater is installed. Scheduling is opt-in only: a separate explicit job
+is bounded to six hourly slots and uses the same registered personal MCP.
 
 This HoppeStudios fork starts from
 [sashakang/discord-mcp-for-codex](https://github.com/sashakang/discord-mcp-for-codex)
@@ -16,18 +20,84 @@ and Sasha Kang's copyright notice are retained in [LICENSE](LICENSE).
 ## Identity and access
 
 The personal adapter reads the visible account panel and checks the expected
-username before every submission. It only uses the existing browser skill's
-reviewed UI helper. It never reads cookies, private account stores, authorization
-headers or tokens and exposes no generic script or account API tool. A missing
-session requires manual sign in to the same dedicated profile. The manual Firefox
-profile, real mouse, keyboard, clipboard and foreground remain untouched.
+username before every submission. UIA verifies the recipient and exact composer;
+native Unicode keyboard events update the app's editor. It waits for inactivity,
+briefly focuses the verified editor and restores the previous window unless the
+user switched away. No clipboard or mouse input is used. Missing login requires
+manual sign-in. Existing drafts and active calls must be preserved.
 
 The bot has its own name, permissions and DM conversations. It cannot read your
 personal account DM history or send as you. Never use a personal account token.
 Discord documents [bot authentication](https://docs.discord.com/developers/reference#authentication)
 and [prohibits self bots](https://support.discord.com/hc/en-us/articles/115002192352).
 
-## Personal browser adapter
+## Personal desktop adapter
+
+**Acceptance status:** local safety/stdio tests, live account/history reads,
+exact native editor readback, and separately authorized button/Enter submissions
+were exercised through the registered MCP. Matching messages were observed in
+the desktop UI; this is not API or server-persistence verification.
+
+The adapter restores a minimized window through UIA before activating its verified
+process and editor. It holds focus through submission/readback and restores the
+previous foreground/minimized state unless the user switched away. It never uses
+input-thread attachment, synthetic activation shortcuts or transport fallback.
+Failed focus or exact draft readback stops submission without automatic retry.
+
+Use a reviewed Python environment providing `mcp`, `uiautomation`, `comtypes` and
+`pywin32`. The installer downloads nothing. For an existing reviewed personal MCP
+registration, run `python scripts/install-desktop.py --help`, then supply a new
+empty `--install-dir`, `--previous-launcher`, the unchanged `--data-dir` and the
+existing `--pi-config`, `--codex-config`, and/or `--server-descriptor`.
+The launcher verifies payload/runtime hashes and exact dependency versions.
+Never overwrite an active payload. Retire an old installation only after no
+process or registration needs it; receipts remain in their original directory.
+
+Read [the desktop workflow](integration/desktop-workflow.md) before live use.
+Tools expose identity, recent DMs, current inspection/history, preparation,
+sending and receipt verification. Content is limited to 1800 UTF-16 units without
+automatic splitting. Existing drafts, mismatched identities/routes and uncertain
+receipts stop the operation. Send supports an accessible button or guarded Enter.
+A durable receipt precedes submission; one exact new UI message is only
+`observed_in_desktop_ui`, not proof of server persistence or read status.
+
+Validate locally with `python -m unittest discover -s scripts -p '*_test.py'` and
+`python scripts/desktop-smoke.py --launcher <installed-launcher>`. Add
+`--live-read` only for an authorized read of the logged-in app. Neither smoke
+mode sends a message. Live sending requires separate user authorization.
+
+`inspect_conversation(..., include_draft=True)` explicitly reads the current
+draft; draft text is omitted by default. `resume_exact_draft=True` is only for
+an inspected agent-owned failed draft whose exact content matches the original
+non-submitted receipt. Pending/unknown receipts can never use it to resubmit.
+Inline emoji accessibility is reconstructed only for an exact observed structure
+with matching image labels; currently `:smile:` maps to its Unicode character.
+Unsupported transformations fail exact readback rather than relaxing comparison.
+
+### Optional six-hour job
+
+The installed `desktop-schedule-worker.py` and `desktop-schedule-run.ps1` provide
+an explicitly authorized local Windows Task Scheduler integration. Installation
+alone does not register or start a job. Keep the job JSON, sender/recipient,
+message content, state and task registration outside Git.
+
+The private job contains `schema`, `job_id`, `channel_url`, `composer_label`,
+`expected_sender`, `content`, and exactly six timezone-aware `due_times`, each
+one hour apart. Validate it without sending using
+`python desktop-schedule-worker.py --job <private-job.json> --validate`.
+The bootstrap resolves the current central registration and integrity-checked
+payload dynamically; no versioned runtime path is embedded in the task script.
+
+Each slot has one stable request ID. Identity, recipient, composer and empty
+draft checks precede its one send attempt. Unknown delivery permits one read-only
+verification, never another submission. A pending/blocked state, changed plan,
+missed prior slot or failed guard stops the remaining job; no catch-up burst.
+Windows must remain logged in with Discord accessible. The worker does not
+unlock the PC or bypass unavailable input/focus.
+
+## Legacy personal browser adapter
+
+The following transport is retained for compatibility, not a desktop fallback.
 
 This mode requires the installed `discord-messages` skill with its existing
 `scripts/send_discord_message.py`, the dedicated `firefox_existing` registration
@@ -102,7 +172,7 @@ on recipient privacy, Discord policy and shared context. They are not guaranteed
 ## Windows installation
 
 This section installs the optional bot transport. Personal messaging uses the
-browser adapter installation above and requires no bot token.
+desktop adapter installation above and requires no bot token.
 
 Review this source and run the tests before installing. Obtain an exact supported
 Node release from [nodejs.org](https://nodejs.org/en/download). Verify the official
