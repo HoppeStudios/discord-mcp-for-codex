@@ -74,6 +74,19 @@ Inline emoji accessibility is reconstructed only for an exact observed structure
 with matching image labels; currently `:smile:` maps to its Unicode character.
 Unsupported transformations fail exact readback rather than relaxing comparison.
 
+### Native Hoppe Hub page (desktop payload 0.2.10)
+
+The installed application supplies native Settings and Help pages to Hoppe Hub.
+Run the installed `register-hub.py` with the reviewed Python runtime. It resolves
+the existing central personal MCP descriptor and preserves an existing Hub entry.
+Installation/registration never starts a worker, selects channels or sends messages.
+See [the integration guide](integration/hoppe-hub.md).
+
+**Current limitation:** UIA exposes author display names, not verified profile
+usernames. Own-style learning and automatic sending remain blocked, even after
+selecting conversations. Display-name matching, tokens, account APIs and transport
+fallback are not used to bypass this. The worker send path has synthetic tests only.
+
 ### Optional six-hour job
 
 The installed `desktop-schedule-worker.py` and `desktop-schedule-run.ps1` provide
