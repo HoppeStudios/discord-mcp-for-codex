@@ -170,7 +170,7 @@ async def generate(state, messages):
 FORWARD_TITLE = 'Discord DM forwarding'
 
 
-def forward_prompt(name, url, messages, style, style_path=''):
+def forward_prompt(name, url, messages, style, style_path='', session_id=''):
     """Text handed to the dedicated Pi chat. It answers through the Discord MCP tools."""
     lines = ['New Discord messages in ' + (name or 'a selected conversation') + ':']
     if url:
@@ -184,8 +184,9 @@ def forward_prompt(name, url, messages, style, style_path=''):
     lines.append('Write one short casual reply in the owner style, then actually send it through the Discord MCP tools:')
     lines.append('1. mcp_discord_personal_inspect_conversation on that exact conversation, to confirm sender and composer.')
     lines.append('2. mcp_discord_personal_prepare_personal_message with that conversation and your reply.')
-    lines.append('3. mcp_discord_personal_send_personal_message, then mcp_discord_personal_verify_personal_delivery.')
-    lines.append('4. Once delivery is verified, archive this chat with pi_session_archive.')
+    lines.append('3. mcp_discord_personal_send_personal_message with that prepared message, then verify delivery.')
+    lines.append('4. Once delivery is verified, archive this chat with pi_session_archive'
+                 + (' on session ' + session_id if session_id else '') + '.')
     lines.append('Never retry a send that is still pending, and never switch the visible chat.')
     return '\n'.join(lines)
 
@@ -195,14 +196,22 @@ async def forward_to_pi(store, state, url, messages):
     name = next((item['name'] for item in state['conversations'] if item['url'] == url), '')
     reference = state.get('style_file_sha256') or ''
     style_path = str(store.directory / 'styles' / (reference + '.json')) if reference else ''
-    prompt = forward_prompt(name, url, messages, load_style(store, state), style_path)
+    created = Bridge().call('pi_session_create', {'title': FORWARD_TITLE, 'mode': 'agent'})
+    session_id = ''
+    for key in ('sessionId', 'session_id', 'id'):
+        value = created.get(key)
+        if isinstance(value, str) and value:
+            session_id = value
+            break
+    if not session_id:
+        session_id = str((created.get('session') or {}).get('id') or state['forward_session'])
+    prompt = forward_prompt(name, url, messages, load_style(store, state), style_path, session_id)
     await asyncio.to_thread(Bridge().call, 'pi_agent_prompt',
-                            {'sessionId': state['forward_session'], 'content': prompt,
-                             'selectView': False})
+                            {'sessionId': session_id, 'content': prompt, 'selectView': False})
     with store.locked():
         live = store.load()
         for message in messages:
-            live['forwarded'][message['id']] = state['forward_session']
+            live['forwarded'][message['id']] = session_id
         live['forwarded'] = dict(list(live['forwarded'].items())[-200:])
         store.save(live)
 
