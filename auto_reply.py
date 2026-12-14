@@ -54,7 +54,7 @@ class Store:
         self.path = self.directory / 'state.json'
 
     def load(self):
-        state = json.loads(self.path.read_text('utf-8')) if self.path.exists() else defaults()
+        state = {**defaults(), **json.loads(self.path.read_text('utf-8'))} if self.path.exists() else defaults()
         if state.get('schema') != 1 or type(state.get('enabled')) is not bool:
             raise ValueError('invalid_backend_state')
         return state
