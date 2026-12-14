@@ -280,13 +280,17 @@ class AdapterTests(unittest.TestCase):
 
 
 class ParserTests(unittest.TestCase):
-    def fixture(self):
-        return [row('User status and settings'), row(parent=0, cls='subtext_hash'),
-                row('owner.test', 'TextControl', 1), row('form', cls='form_hash'),
-                row(LABEL, 'EditControl', 3, cls='slateTextArea_hash'),
-                row('Owner 12:00 hello', 'ListItemControl', aid='chat-messages-123456789012345678-345678901234567890'),
-                row(parent=5, aid='message-content-345678901234567890'), row('hello', 'TextControl', 6),
-                row('Owner', 'TextControl', 5, cls='username_hash')]
+    def fixture(self, display=None):
+        head = [row('User status and settings')]
+        if display is not None:
+            head.append(row(display, 'TextControl', 0))
+        base = len(head)
+        return head + [row(parent=0, cls='subtext_hash'),
+                       row('owner.test', 'TextControl', base), row('form', cls='form_hash'),
+                       row(LABEL, 'EditControl', base + 2, cls='slateTextArea_hash'),
+                       row('Owner 12:00 hello', 'ListItemControl', aid='chat-messages-123456789012345678-345678901234567890'),
+                       row(parent=base + 4, aid='message-content-345678901234567890'), row('hello', 'TextControl', base + 5),
+                       row('Owner', 'TextControl', base + 4, cls='username_hash')]
 
     def test_parses_sender_editor_message(self):
         state = parse_snapshot(self.fixture(), URL, FakeUI())
@@ -316,6 +320,21 @@ class ParserTests(unittest.TestCase):
     def test_message_scoped_to_route(self):
         state = parse_snapshot(self.fixture(), OTHER, FakeUI())
         self.assertEqual(state['messages'], [])
+
+    def test_own_requires_the_visible_author_to_match_the_display_name(self):
+        nodes = self.fixture('Owner Display')
+        state = parse_snapshot(nodes, URL, FakeUI())
+        self.assertEqual(state['sender']['display_name'], 'Owner Display')
+        self.assertFalse(state['messages'][0]['own'])
+        nodes[9]['name'] = ''
+        nodes[8] = row('Owner Display , 12:00', 'GroupControl', 6, cls='message_hash')
+        self.assertTrue(parse_snapshot(nodes, URL, FakeUI())['messages'][0]['own'])
+
+    def test_other_author_without_a_header_is_not_own(self):
+        nodes = self.fixture('Owner Display')
+        nodes[9]['name'] = ''
+        nodes[8] = row('Teammate , 12:00', 'GroupControl', 6, cls='message_hash')
+        self.assertFalse(parse_snapshot(nodes, URL, FakeUI())['messages'][0]['own'])
 
     def test_invisible_empty_marker(self):
         self.assertTrue(empty('\ufeff\n'))

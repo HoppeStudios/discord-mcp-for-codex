@@ -278,6 +278,7 @@ def parse_snapshot(nodes, route, ui):
     account_nodes = descendants(nodes, panels[0])
     # The account username is exposed inside the status panel's subtext, not its display name.
     candidates = []
+    subtexts = []
     account_controls = {}
     for row in account_nodes:
         if row['type'] == 'TextControl' and USERNAME.fullmatch(row['name']):
@@ -286,12 +287,23 @@ def parse_snapshot(nodes, route, ui):
             while parent is not None and parent != panels[0]:
                 if any(c.startswith('subtext_') for c in nodes[parent]['class'].split()):
                     candidates.append(row['name'])
+                    subtexts.append(nodes[parent])
                     account_controls[row['name']] = row['control']
                     break
                 parent = nodes[parent]['parent']
     candidates = sorted(set(candidates))
     if len(candidates) != 1:
         raise RuntimeError('sender_unavailable: exact visible username is missing or ambiguous; display names are not accepted.')
+    # The signed-in display name is the contiguous text run immediately above that subtext group.
+    display_names = []
+    for group in subtexts:
+        position = next((i for i, row in enumerate(account_nodes) if row is group), None)
+        if position is None:
+            continue
+        while position > 0 and account_nodes[position - 1]['type'] == 'TextControl' and account_nodes[position - 1]['name']:
+            display_names.append(account_nodes[position - 1]['name'])
+            position -= 1
+    display_name = display_names[0] if len(set(display_names)) == 1 else None
     editors = [n for n in nodes if n['type'] == 'EditControl' and any(c.startswith('slateTextArea_') for c in n['class'].split())]
     links = []
     for n in nodes:
@@ -313,9 +325,10 @@ def parse_snapshot(nodes, route, ui):
         authors = [r['name'] for r in children if any(c.startswith('username_') for c in r['class'].split()) and r['name']]
         group = next((r['name'] for r in children if r['type'] == 'GroupControl' and ' , ' in r['name'] and any(c.startswith('message_') for c in r['class'].split())), '')
         author = authors[0] if authors else (group.split(' , ',1)[0].split(' Server Tag:',1)[0].split(' replying to ',1)[0] or None)
+        own = not authors if display_name is None else bool(author) and normal(author) == normal(display_name)
         messages.append({'id':match[2], 'channel_id':match[1], 'content':body,
-                         'author_display':author, 'own':not authors, 'accessible_text':n['name']})
-    return {'sender':{'username':candidates[0]}, 'sender_control':account_controls[candidates[0]], 'channel_url':route, 'editors':editors,
+                         'author_display':author, 'own':own, 'accessible_text':n['name']})
+    return {'sender':{'username':candidates[0], 'display_name':display_name}, 'sender_control':account_controls[candidates[0]], 'channel_url':route, 'editors':editors,
             'links':links, 'messages':messages, 'nodes':nodes}
 
 
@@ -370,7 +383,7 @@ class DesktopAdapter:
             state = self.ui.snapshot()
             return {'status':'visible_account_verified', 'sender':state['sender'], 'channel_url':state['channel_url'],
                     'transport':'Windows UI Automation', 'browser_required':False, 'token_required':False,
-                    'author_identity_supported':True, 'author_identity_reason':'Messages without a visible author header are the signed-in account.'}
+                    'author_identity_supported':True, 'author_identity_reason':'A message is the signed-in account when its visible author equals the account panel display name.'}
 
     def find_conversations(self, query: str):
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 100:

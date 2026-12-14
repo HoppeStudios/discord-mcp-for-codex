@@ -93,7 +93,11 @@ def read_url(path):
 
 
 def ensure_session(bridge, title, model=''):
-    """Return the dedicated forwarding chat id, creating it once."""
+    """Return the dedicated forwarding chat id, reusing an existing one by title."""
+    listing = bridge.call('pi_session_list', {'limit': 100})
+    for item in listing.get('sessions', []) if isinstance(listing, dict) else []:
+        if isinstance(item, dict) and item.get('title') == title and isinstance(item.get('id'), str):
+            return item['id']
     arguments = {'title': title, 'mode': 'agent'}
     if model:
         arguments['modelId'] = model
@@ -102,4 +106,8 @@ def ensure_session(bridge, title, model=''):
         value = result.get(key)
         if isinstance(value, str) and value:
             return value
+    created = result.get('session') if isinstance(result.get('session'), dict) else {}
+    value = created.get('id')
+    if isinstance(value, str) and value:
+        return value
     raise ValueError('pi_session_unavailable')

@@ -39,6 +39,14 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.delivery = dict(status='observed_in_desktop_ui', message_id='234567890123456789')
         self.launches = 0
         self.service = Service(self.store, self.call, self.launch, lambda *_: {'data': [{'id': 'fixture-model'}]})
+    def test_loading_a_state_file_without_forwarding_keys_fills_defaults(self):
+        legacy = dict(schema=1, revision=4, enabled=False)
+        (Path(self.temp.name) / 'state.json').write_text(json.dumps(legacy), 'utf-8')
+        state = Store(self.temp.name).load()
+        self.assertEqual(state['forward_session'], '')
+        self.assertFalse(state['forward_enabled'])
+        self.assertEqual(state['forwarded'], {})
+        self.assertEqual(state['revision'], 4)
 
     def launch(self):
         self.launches += 1
@@ -198,8 +206,10 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
 
         class FakeBridge:
             def call(self, tool, arguments):
-                created.append(arguments)
-                return {'sessionId': 'session-9'}
+                if tool == 'pi_session_create':
+                    created.append(arguments)
+                    return {'session': {'id': 'session-9'}}
+                return {'sessions': []}
 
         original = pi_bridge.Bridge
         pi_bridge.Bridge = lambda *args, **kwargs: FakeBridge()

@@ -121,7 +121,7 @@ class InstallTests(unittest.TestCase):
                 installer.install(args)
             manifest = json.loads((dest / 'manifest.json').read_text('utf-8'))
             self.assertEqual(manifest['version'], '0.2.10')
-            self.assertTrue({'auto_reply.py', 'auto_reply_runtime.py', 'hub_page.py', 'hub-provider.py', 'register-hub.py'}.issubset(manifest['files']))
+            self.assertTrue({'auto_reply.py', 'auto_reply_runtime.py', 'hub_page.py', 'hub-provider.py', 'register-hub.py', 'pi_bridge.py'}.issubset(manifest['files']))
             for name, digest in manifest['files'].items():
                 self.assertEqual(hashlib.sha256((dest / name).read_bytes()).hexdigest(), digest)
             after = json.loads(descriptor.read_text('utf-8'))
