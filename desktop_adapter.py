@@ -335,6 +335,9 @@ def parse_snapshot(nodes, route, ui):
 class DesktopAdapter:
     def __init__(self, ui, data_dir, lock=exclusive):
         self.ui, self.data_dir, self.lock = ui, Path(data_dir), lock
+        # The conversation the user was looking at before we navigated for a
+        # read or a send; a watcher must not leave Discord parked somewhere else.
+        self._previous_conversation = None
 
     @contextlib.contextmanager
     def session(self):
@@ -343,7 +346,11 @@ class DesktopAdapter:
             checkpoint()
             with self.ui.context():
                 self.ui.connect()
-                yield
+                try:
+                    yield
+                finally:
+                    # Never leave Discord parked on a conversation we opened.
+                    self.restore_conversation()
 
     def guard(self, state, url, sender, label=None):
         self.ui.assert_current(state)
@@ -361,6 +368,8 @@ class DesktopAdapter:
         if state['sender']['username'] != sender:
             raise RuntimeError('sender_mismatch: no navigation was attempted.')
         if state['channel_url'] != url:
+            if self._previous_conversation is None:
+                self._previous_conversation = state['channel_url']
             links = [n for n in state['links'] if n['url'] == url]
             if len(links) != 1:
                 raise RuntimeError('channel_not_exposed: open the desired DM in Discord or expose its sidebar link. No URI launch or global input is used.')
@@ -377,6 +386,26 @@ class DesktopAdapter:
                 time.sleep(.2)
         self.guard(state, url, sender)
         return state
+
+    def restore_conversation(self):
+        """Put Discord back on the conversation the user had open before us."""
+        target = self._previous_conversation
+        self._previous_conversation = None
+        if not target:
+            return
+        state = self.ui.snapshot()
+        if state['channel_url'] == target:
+            return
+        links = [n for n in state['links'] if n['url'] == target]
+        if len(links) != 1:
+            return
+        checkpoint()
+        self.ui.invoke(links[0]['control'])
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if self.ui.snapshot()['channel_url'] == target:
+                return
+            time.sleep(.2)
 
     def personal_identity(self):
         with self.session():
@@ -413,19 +442,22 @@ class DesktopAdapter:
     def inspect_conversation(self, channel_url: str, expected_sender: str, include_draft: bool = False):
         valid_route(channel_url)
         with self.session():
-            state = self.open(channel_url, expected_sender)
-            if len(state['editors']) > 1:
-                raise RuntimeError('composer_ambiguous: multiple message editors are exposed.')
-            editor = state['editors'][0] if state['editors'] else None
-            result = {'status':'inspected', 'sender':state['sender'], 'channel_url':channel_url,
-                    'composer_label':editor['name'] if editor else None,
-                    'draft_present':not empty(self.ui.value(editor['control'])) if editor else None,
-                    'messages':state['messages'][-100:], 'history_scope':'currently loaded UI messages; not complete history',
-                    'author_identity_supported':True}
-            if include_draft:
-                result['draft_text'] = self.ui.value(editor['control']) if editor else None
-                result['draft_inline_images'] = [n['name'] for n in self.ui.nodes(editor['control']) if n['type'] == 'ImageControl'] if editor and callable(getattr(self.ui, 'nodes', None)) else []
-            return result
+            try:
+                state = self.open(channel_url, expected_sender)
+                if len(state['editors']) > 1:
+                    raise RuntimeError('composer_ambiguous: multiple message editors are exposed.')
+                editor = state['editors'][0] if state['editors'] else None
+                result = {'status':'inspected', 'sender':state['sender'], 'channel_url':channel_url,
+                        'composer_label':editor['name'] if editor else None,
+                        'draft_present':not empty(self.ui.value(editor['control'])) if editor else None,
+                        'messages':state['messages'][-100:], 'history_scope':'currently loaded UI messages; not complete history',
+                        'author_identity_supported':True}
+                if include_draft:
+                    result['draft_text'] = self.ui.value(editor['control']) if editor else None
+                    result['draft_inline_images'] = [n['name'] for n in self.ui.nodes(editor['control']) if n['type'] == 'ImageControl'] if editor and callable(getattr(self.ui, 'nodes', None)) else []
+                return result
+            finally:
+                self.restore_conversation()
 
     def read_messages(self, channel_url: str, expected_sender: str, limit: int = 30):
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
