@@ -91,12 +91,20 @@ def launch_worker():
     # WMI owns the process creation. The short-lived Hub provider does not own
     # or supervise the backend, and exiting Hub does not end the application.
     import subprocess
-    import win32com.client
-    command = subprocess.list2cmdline([sys.executable, '-B', '-X', 'utf8', str(Path(__file__).with_name('hub-provider.py')), '--worker'])
+    command = [sys.executable, '-B', '-X', 'utf8', str(Path(__file__).with_name('hub-provider.py')), '--worker']
+    directory = str(Path(__file__).resolve().parent)
+    try:
+        import win32com.client
+    except ImportError:
+        # Not every installed runtime carries pywin32; a detached child outlives
+        # this process just the same, so never lose the start over it.
+        flags = getattr(subprocess, 'DETACHED_PROCESS', 0x00000008) | getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+        subprocess.Popen(command, cwd=directory, creationflags=flags, close_fds=True)
+        return
     service = win32com.client.GetObject('winmgmts:')
     parameters = service.Get('Win32_Process').Methods_('Create').InParameters.SpawnInstance_()
-    parameters.CommandLine = command
-    parameters.CurrentDirectory = str(Path(__file__).resolve().parent)
+    parameters.CommandLine = subprocess.list2cmdline(command)
+    parameters.CurrentDirectory = directory
     result = service.ExecMethod('Win32_Process', 'Create', parameters)
     if result.ReturnValue != 0:
         raise ValueError('worker_start_failed')

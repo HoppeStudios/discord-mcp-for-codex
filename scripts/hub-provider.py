@@ -72,7 +72,9 @@ def main():
         request = json.loads(raw)
         if not isinstance(request, dict):
             return 2
-        print(json.dumps(asyncio.run(respond(request)), ensure_ascii=False))
+        # Hub reads this line as UTF-8. Console encodings such as cp1250 cannot
+        # represent every conversation name, so never encode through stdout.
+        sys.stdout.buffer.write(json.dumps(asyncio.run(respond(request)), ensure_ascii=False).encode('utf-8') + b'\n')
         return 0
     except Exception:
         return 2
