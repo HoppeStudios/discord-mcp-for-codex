@@ -20,6 +20,17 @@ running.
    `operation.json` must agree with the version you intended.
 5. **Provenance is read back, never assumed.** To answer "which fix is running?",
    read `payloads\<version>\hub-build.json`, not the folder name.
+6. **Provenance ships with the payload.** `scripts/build-hub-package.py` writes
+   `hub-build.json` next to the sources and `scripts/install-desktop.py` copies
+   it into the payload. The installer reads the working tree, not the archive, so
+   the file must exist in both places or the installed build stays anonymous.
+7. **A guard reason must name its cause.** A bare code such as
+   `registered_tool_error` hid which tool failed and why for a whole day. Every
+   reason written to `state.json` carries the tool name and the first line of the
+   tool's own message.
+8. **One blip is not an outage.** The worker retries a failed poll up to three
+   times before it writes `status: blocked`; a single `conversation_changed`
+   race with the user must not stop auto-reply until someone intervenes.
 
 ## Checking for a lost fix
 
