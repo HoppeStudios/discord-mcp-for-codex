@@ -60,7 +60,7 @@ class FakeAPI:
         self.sent += 1
         if self.show_message:
             self.history.append({'id': snowflake(), 'content': content,
-                                  'author': {'global_name': 'Owner'}, 'timestamp': None})
+                                  'author': {'global_name': 'Owner', 'id': '320637840310534154'}, 'timestamp': None})
         if self.after_send is not None:
             self.after_send()
         return {'id': self.history[-1]['id'] if self.show_message else '0'}
@@ -128,7 +128,9 @@ class AdapterTests(unittest.TestCase):
 
     def test_pending_does_not_resend(self):
         self.api.show_message = False
-        self.assertEqual(self.adapter.deliver(*ARGS)['status'], 'sent')
+        with self.assertRaisesRegex(RuntimeError, 'delivery_unknown'):
+            self.adapter.deliver(*ARGS)
+        self.assertEqual(self.adapter.deliver(*ARGS)['status'], 'pending')
         self.api.history = []
         self.assertEqual(self.adapter.deliver(*ARGS, verify=True)['status'], 'delivery_unknown')
         self.assertEqual(self.api.sent, 1)
@@ -153,14 +155,16 @@ class AdapterTests(unittest.TestCase):
                 self.adapter.deliver(*ARGS)
         self.assertEqual(self.api.sent, 0)
 
-    def test_verification_accepts_only_a_newer_matching_message(self):
+    def test_verification_requires_exact_id_and_verified_author(self):
         first = self.adapter.deliver(*ARGS)
-        self.api.history = [{'id': snowflake(-60000), 'content': ARGS[3]}]
+        original = self.api.history[0]
+        self.api.history = [dict(original, id=snowflake(1))]
         self.assertEqual(self.adapter.deliver(*ARGS, verify=True)['status'], 'delivery_unknown')
-        self.api.history = [{'id': snowflake(), 'content': ARGS[3]}]
-        self.assertEqual(self.adapter.deliver(*ARGS, verify=True)['message_id'], self.api.history[0]['id'])
+        self.api.history = [dict(original, author={'id': '220637840310534154'})]
+        self.assertEqual(self.adapter.deliver(*ARGS, verify=True)['status'], 'delivery_unknown')
+        self.api.history = [original]
+        self.assertEqual(self.adapter.deliver(*ARGS, verify=True)['message_id'], first['message_id'])
         self.assertEqual(self.api.sent, 1)
-        self.assertNotEqual(first['message_id'], self.api.history[0]['id'])
 
     def test_invalid_inputs_before_transport(self):
         for index, value in [(0, 'https://evil.test/channels/@me/123456789012345678'), (4, '../bad'),
@@ -171,37 +175,29 @@ class AdapterTests(unittest.TestCase):
                 self.adapter.deliver(*args)
         self.assertEqual(self.api.calls, [])
 
-    def test_send_failure_leaves_not_submitted(self):
-        self.api.fail_send = RuntimeError('post failed')
-        with self.assertRaisesRegex(RuntimeError, 'post failed'):
+    def test_lost_post_response_keeps_pending_and_never_resends(self):
+        def lost_response():
+            raise TimeoutError('response lost after POST')
+        self.api.after_send = lost_response
+        with self.assertRaises(TimeoutError):
             self.adapter.deliver(*ARGS)
-        receipt = json.loads(self.adapter.receipt_path(ARGS[-1]).read_text('utf-8'))
-        self.assertEqual(receipt['status'], 'not_submitted')
-        self.assertEqual(receipt['failure_type'], 'RuntimeError')
-        self.assertEqual(self.api.sent, 0)
+        self.assertEqual(self.adapter.deliver(*ARGS)['status'], 'pending')
+        original = self.api.history[0]
+        self.api.history.append(dict(original, id=snowflake(2)))
+        self.assertEqual(self.adapter.deliver(*ARGS, verify=True)['status'], 'delivery_unknown')
+        self.api.history.pop()
+        self.assertEqual(self.adapter.deliver(*ARGS, verify=True)['message_id'], original['id'])
+        self.assertEqual(self.api.sent, 1)
 
-    def test_resolve_non_submission_recovers_a_recorded_failure(self):
-        self.api.fail_send = RuntimeError('post failed')
-        with self.assertRaises(RuntimeError):
-            self.adapter.deliver(*ARGS)
-        self.assertEqual(self.adapter.resolve_non_submission(*ARGS, 'RuntimeError')['status'], 'not_submitted')
-        self.api.fail_send = None
-        self.assertEqual(self.adapter.deliver(*ARGS)['status'], 'sent')
-        receipt = json.loads(self.adapter.receipt_path(ARGS[-1]).read_text('utf-8'))
-        self.assertEqual(receipt['prior_attempts'][0]['failure_type'], 'RuntimeError')
-
-    def test_unknown_failure_is_not_recoverable(self):
-        with self.assertRaises(FileNotFoundError):
-            self.adapter.resolve_non_submission(*ARGS, 'RuntimeError')
-        self.assertEqual(self.api.sent, 0)
-
-    def test_recovery_refuses_when_the_message_is_already_visible(self):
-        self.api.fail_send = RuntimeError('post failed')
-        with self.assertRaises(RuntimeError):
-            self.adapter.deliver(*ARGS)
-        self.api.history = [{'id': snowflake(), 'content': ARGS[3]}]
+    def test_legacy_not_submitted_is_not_proof_and_never_resends(self):
+        path = self.adapter.receipt_path(ARGS[-1])
+        receipt = dict(transport='discord-rest', fingerprint=self.adapter.validate_send(*ARGS),
+                       status='not_submitted', failure_type='RuntimeError')
+        path.write_text(json.dumps(receipt), 'utf-8')
         with self.assertRaisesRegex(RuntimeError, 'recovery_refused'):
             self.adapter.resolve_non_submission(*ARGS, 'RuntimeError')
+        self.assertEqual(self.adapter.deliver(*ARGS)['status'], 'not_submitted')
+        self.assertEqual(json.loads(path.read_text('utf-8')), receipt)
         self.assertEqual(self.api.sent, 0)
 
     def test_conversations_are_direct_messages_only(self):

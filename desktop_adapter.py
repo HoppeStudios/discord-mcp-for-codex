@@ -205,14 +205,19 @@ class DesktopAdapter:
     def high_water(self, channel_url):
         return max([int(m['id']) for m in self.api_messages(channel_url, 5)] or [0])
 
-    def verify_receipt(self, receipt, path, content):
-        for message in self.api_messages(receipt['channel_url'], 20):
-            if (message['content'] == content and int(message['id']) > receipt.get('high_water_id', 0)
-                    and (int(message['id']) >> 22) + 1420070400000 >= receipt['not_before_ms']):
-                receipt.update(status='sent', message_id=message['id'])
-                self.save(path, receipt)
-                return {'status':'sent', 'transport':'discord-rest', 'message_id':message['id'],
-                        'channel_url':receipt['channel_url'], 'request_receipt_preserved':True}
+    def verify_receipt(self, receipt, path, content, owner_id):
+        recorded = receipt.get('message_id')
+        matches = [message['id'] for message in self.api_messages(receipt['channel_url'], 20, owner_id)
+                   if message['own'] is True and message['content'] == content
+                   and SNOWFLAKE.fullmatch(str(message['id']))
+                   and (message['id'] == recorded if recorded else
+                        (int(message['id']) > receipt.get('high_water_id', 0)
+                         and (int(message['id']) >> 22) + 1420070400000 >= receipt['not_before_ms']))]
+        if receipt['status'] != 'prepared_not_sent' and len(matches) == 1:
+            receipt.update(status='sent', message_id=matches[0])
+            self.save(path, receipt)
+            return {'status':'sent', 'transport':'discord-rest', 'message_id':matches[0],
+                    'channel_url':receipt['channel_url'], 'request_receipt_preserved':True}
         return {'status':'delivery_unknown', 'transport':'discord-rest',
                 'channel_url':receipt['channel_url'], 'request_receipt_preserved':True}
 
@@ -222,16 +227,18 @@ class DesktopAdapter:
         if submit_method not in ('auto', 'button', 'enter'):
             raise ValueError('submit_method must be auto, button or enter.')
         with self.session():
-            self.guard(channel_url, expected_sender)
+            owner_id = self.guard(channel_url, expected_sender).get('id')
+            if not isinstance(owner_id, str) or not SNOWFLAKE.fullmatch(owner_id):
+                raise RuntimeError('author_identity_unavailable')
             path = self.receipt_path(request_id)
             previous = json.loads(path.read_text('utf-8')) if path.exists() else None
             if previous is not None and (previous.get('transport') != 'discord-rest' or previous.get('fingerprint') != fingerprint):
                 raise RuntimeError('request_conflict: existing/legacy receipt must be inspected; do not change transport or request ID to evade it.')
-            if previous is not None and (verify or prepare or previous.get('status') not in ('not_submitted', 'prepared_not_sent')):
+            if previous is not None and (verify or prepare or previous.get('status') != 'prepared_not_sent'):
                 if verify:
-                    return self.verify_receipt(previous, path, content)
+                    return self.verify_receipt(previous, path, content, owner_id)
                 return {'status':previous.get('status'), 'transport':'discord-rest',
-                        'channel_url':channel_url, 'request_receipt_preserved':True}
+                        'channel_url':channel_url, 'message_id':previous.get('message_id'), 'request_receipt_preserved':True}
             if verify:
                 raise RuntimeError('receipt_missing: verification never submits a message.')
             if resume_exact_draft and previous is None:
@@ -255,31 +262,23 @@ class DesktopAdapter:
             self.save(path, receipt)
             self.automation_guard(automation_generation, request_id, automation_args)
             checkpoint()
-            try:
-                sent = self.api.send(self.api.channel_id(channel_url), content)
-            except Exception as error:
-                receipt.update(status='not_submitted', failure_type=type(error).__name__)
-                self.save(path, receipt)
-                raise
-            receipt.update(status='sent', message_id=sent['id'])
+            # A failed or malformed POST response does not prove non-submission.
+            # Keep the original pending receipt for read-only reconciliation.
+            sent = self.api.send(self.api.channel_id(channel_url), content)
+            mid = sent.get('id') if isinstance(sent, dict) else None
+            if not isinstance(mid, str) or not SNOWFLAKE.fullmatch(mid):
+                raise RuntimeError('delivery_unknown')
+            receipt.update(status='sent', message_id=mid)
             self.save(path, receipt)
             return {'status':'sent', 'transport':'discord-rest', 'message_id':sent['id'],
                     'channel_url':channel_url, 'sender':expected_sender, 'request_receipt_preserved':True}
 
     def resolve_non_submission(self, channel_url, composer_label, expected_sender, content, request_id, failure):
-        """Audited recovery ONLY for a recorded pre-POST failure; never sends."""
-        fingerprint = self.validate_send(channel_url, composer_label, expected_sender, content, request_id)
-        with self.session():
-            path = self.receipt_path(request_id)
-            receipt = json.loads(path.read_text('utf-8'))
-            if (receipt.get('transport') != 'discord-rest' or receipt.get('fingerprint') != fingerprint
-                    or receipt.get('status') != 'not_submitted' or receipt.get('failure_type') != failure):
-                raise RuntimeError('recovery_refused: original exact pending discord request is required.')
-            if self.verify_receipt(receipt, path, content)['status'] != 'delivery_unknown':
-                raise RuntimeError('recovery_refused: matching message is already visible; do not resend.')
-            receipt['recovery_evidence'] = 'Recorded pre-POST failure; the request never reached Discord.'
-            self.save(path, receipt)
-            return {'status':'not_submitted', 'original_receipt_preserved':True, 'messages_sent':0}
+        """Legacy entry point retained as a refusal; use read-only verification."""
+        self.validate_send(channel_url, composer_label, expected_sender, content, request_id)
+        # Older versions recorded any POST exception as not_submitted. That status
+        # does not prove the message never reached Discord.
+        raise RuntimeError('recovery_refused: verify the original receipt without resubmitting.')
 
 
 async def execute(method, *args, **kwargs):

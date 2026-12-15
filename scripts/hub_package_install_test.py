@@ -192,7 +192,8 @@ class PackageTests(unittest.TestCase):
             manifest = json.loads(archive.read('hub-package.json'))
             self.assertEqual(manifest['id'], adapter.APP_ID)
             self.assertEqual(manifest['version'], adapter.VERSION)
-            self.assertEqual(set(archive.namelist()), {'hub-package.json', *builder.FILES})
+            self.assertEqual(set(archive.namelist()), {'hub-package.json', 'hub-build.json', *builder.FILES})
+            self.assertEqual({item['path'] for item in manifest['files']}, set(archive.namelist()) - {'hub-package.json'})
             for item in manifest['files']:
                 self.assertEqual(item['sha256'], hashlib.sha256(archive.read(item['path'])).hexdigest())
 
@@ -201,8 +202,12 @@ class PackageTests(unittest.TestCase):
         self.descriptor.unlink()
         request_path = self.root / 'request.json'
         request_path.write_text(json.dumps(self.request))
+        package, stage = self.root / 'package.zip', self.root / 'stage'
+        builder.build(ROOT, package)
+        with zipfile.ZipFile(package) as archive:
+            archive.extractall(stage)
         args = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
-                str(ROOT / 'Install-HubPackage.ps1'), '-RequestPath', str(request_path)]
+                str(stage / 'Install-HubPackage.ps1'), '-RequestPath', str(request_path)]
         env = dict(os.environ, USERPROFILE=str(self.home), PSModulePath=str(self.root / 'foreign-modules'))
         for _ in range(2):
             result = subprocess.run(args, env=env, capture_output=True, timeout=30)

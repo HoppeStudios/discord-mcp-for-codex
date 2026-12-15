@@ -6,7 +6,7 @@ from pathlib import Path
 import zipfile
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.42'
+VERSION = '0.2.43'
 FILES = (
     'Install-HubPackage.ps1', 'LICENSE', 'desktop_adapter.py', 'discord_api.py',
     'auto_reply.py', 'auto_reply_runtime.py', 'hub_page.py', 'pi_bridge.py',
@@ -35,7 +35,7 @@ def provenance(source):
 
     return dict(schema=1, version=VERSION, commit=git('rev-parse', 'HEAD'),
                 branch=git('rev-parse', '--abbrev-ref', 'HEAD'),
-                dirty=bool(git('status', '--porcelain')), built_from=str(source))
+                dirty=bool(git('status', '--porcelain')))
 
 def build(source, output):
     payload = {}
@@ -44,10 +44,10 @@ def build(source, output):
         if path.is_symlink() or not path.is_file():
             raise ValueError('Package source must contain regular reviewed files: ' + name)
         payload[name] = path.read_bytes()
+    payload['hub-build.json'] = (json.dumps(provenance(source), sort_keys=True, indent=2) + '\n').encode('utf-8')
     manifest = dict(schema=1, id=APP_ID, version=VERSION, files=[
         dict(path=name, sha256=hashlib.sha256(data).hexdigest()) for name, data in payload.items()])
     payload['hub-package.json'] = (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode('utf-8')
-    payload['hub-build.json'] = (json.dumps(provenance(source), sort_keys=True, indent=2) + '\n').encode('utf-8')
     # The installer reads the working tree, not the archive, so the same provenance
     # has to sit next to the sources it describes; it is generated and git-ignored.
     (source / 'hub-build.json').write_bytes(payload['hub-build.json'])

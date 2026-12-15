@@ -222,6 +222,39 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await tick(self.store, self.call, self.reply, now=1020)
         self.assertEqual(sum(name == 'send_personal_message' for name, _ in self.calls), 1)
 
+    async def test_rest_reply_skips_superseded_draft_and_accepts_real_receipt(self):
+        from scripts.desktop_adapter_test import DesktopAdapter, FakeAPI
+        from contextlib import nullcontext
+        self.ready_state()
+        api = FakeAPI()
+        api.username = OWNER
+        adapter = DesktopAdapter(api, Path(self.temp.name), lambda _: nullcontext())
+        # The worker's reservation and adapter authorization use the exact same fixture directory.
+        self.store = Store(Path(self.temp.name) / 'auto-replies')
+        self.ready_state()
+        async def call(name, args):
+            if name == 'send_personal_message':
+                return adapter.deliver(**args)
+            self.assertNotEqual(name, 'verify_personal_delivery')
+            return getattr(adapter, name)(**args)
+        def incoming(i):
+            api.history.append(dict(id=message(i)['id'], content='DM', author={'id': '220637840310534154'}))
+        incoming(0)
+        await tick(self.store, call, self.reply, now=1000, initialize=True)
+        incoming(1)
+        async def burst(*_):
+            incoming(2)
+            return 'Stale reply'
+        self.assertEqual(await tick(self.store, call, burst, now=1010), 'watching')
+        self.assertEqual(api.sent, 0)
+        self.assertEqual(self.store.load()['watermarks'][URL], int(message(1)['id']))
+        self.assertEqual(await tick(self.store, call, self.reply, now=1020), 'sent_observed_only')
+        self.assertEqual(api.sent, 1)
+        receipt, = self.store.load()['deliveries'].values()
+        self.assertEqual(receipt['status'], 'sent')
+        self.assertEqual(receipt['args']['composer_label'], 'REST')
+        self.assertNotIn('preserve_draft', receipt['args'])
+
     async def test_isolated_style_is_learned_and_reused_per_dm(self):
         import pi_bridge
         state = self.ready_state()
@@ -356,7 +389,9 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('mcp_discord_personal_verify_personal_delivery', content)
         self.assertNotIn('mcp_discord_personal_prepare_personal_message', content)
         self.assertNotIn('Notepad', content)
-        self.assertIn('pi_session_archive on session chat-1', sent[1][1]['content'])
+        self.assertIn('pi_session_archive on session chat-1', content)
+        self.assertIn('same sessionId and archived=true', content)
+        self.assertIn('do not resend', content)
         self.assertFalse(sent[1][1]['selectView'])
         await tick(self.store, self.call, self.reply, now=1020)
         self.assertEqual(len(sent), 2)  # Deduplicated by message id.
@@ -370,7 +405,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         class FakeBridge:
             def call(self, tool, arguments):
                 sent.append((tool, arguments))
-                return {}
+                return {'sessionId': 'fresh-chat'} if tool == 'pi_session_create' else {}
 
         original = pi_bridge.Bridge
         pi_bridge.Bridge = lambda *args, **kwargs: FakeBridge()
@@ -444,7 +479,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         class FakeBridge:
             def call(self, tool, arguments):
                 sent.append((tool, arguments))
-                return {}
+                return {'sessionId': 'fresh-chat'} if tool == 'pi_session_create' else {}
 
         original = pi_bridge.Bridge
         pi_bridge.Bridge = lambda *args, **kwargs: FakeBridge()

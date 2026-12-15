@@ -203,6 +203,15 @@ def checked_messages(result, url, sender):
     return sorted(messages, key=lambda message: int(message['id']))
 
 
+def verified_delivery(result, args):
+    status = result.get('status')
+    if result.get('transport') == 'discord-rest':
+        valid = status == 'sent' and result.get('channel_url') == args['channel_url']
+    else:
+        valid = status in ('observed_in_desktop_ui', 'already_verified', 'persisted_after_reload')
+    return valid and bool(SNOWFLAKE.fullmatch(str(result.get('message_id', ''))))
+
+
 async def generate(state, messages):
     payload = {'style_examples': state['style'], 'conversation': [
         {'own': own_message(m), 'text': m.get('content', '')[:1200]} for m in messages[-12:]]}
@@ -250,14 +259,18 @@ def forward_prompt(name, url, messages, style, style_path='', session_id='', exp
     lines.append('3. Use mcp_discord_personal_verify_personal_delivery with the same arguments to confirm delivery. '
                  'Only report delivery if verification returns sent and a message_id. On a refusal or uncertain '
                  'delivery, stop without resending or switching tools, account, transport, or request ID.')
-    lines.append('4. Once delivery is verified, archive this chat with pi_session_archive'
-                 + (' on session ' + session_id if session_id else '') + '.')
+    if session_id:
+        lines.append('4. Once delivery is verified, call pi_session_archive on session ' + session_id
+                     + ' (this exact ID only). Require the same sessionId and archived=true in its response. '
+                     'If archive fails, report it separately; do not resend the Discord reply or archive another chat.')
     return '\n'.join(lines)
 
 
 async def forward_to_pi(store, state, url, messages, dm_style=None):
     from pi_bridge import Bridge
-    created = Bridge().call('pi_session_create', {'title': FORWARD_TITLE, 'mode': 'agent', 'selectView': False})
+    bridge = Bridge()
+    created = await asyncio.to_thread(bridge.call, 'pi_session_create',
+                                      {'title': FORWARD_TITLE, 'mode': 'agent', 'selectView': False})
     name = next((item['name'] for item in state['conversations'] if item['url'] == url), '')
     reference = (state.get('style_file_sha256') or '') if dm_style is None else ''
     style_path = str(store.directory / 'styles' / (reference + '.json')) if reference else ''
@@ -268,11 +281,13 @@ async def forward_to_pi(store, state, url, messages, dm_style=None):
             session_id = value
             break
     if not session_id:
-        session_id = str((created.get('session') or {}).get('id') or state['forward_session'])
+        session_id = (created.get('session') or {}).get('id')
+    if not isinstance(session_id, str) or not session_id:
+        raise ValueError('pi_session_unavailable')
     style = load_style(store, state) if dm_style is None else dm_style
     prompt = forward_prompt(name, url, messages, style, style_path, session_id,
                             expected_sender=state['expected_sender'], isolated=dm_style is not None)
-    await asyncio.to_thread(Bridge().call, 'pi_agent_prompt',
+    await asyncio.to_thread(bridge.call, 'pi_agent_prompt',
                             {'sessionId': session_id, 'content': prompt, 'selectView': False})
     with store.locked():
         live = store.load()
@@ -460,8 +475,8 @@ class Service:
                 for delivery in state['deliveries'].values():
                     if delivery['status'] != 'pending':
                         continue
-                    result = await self.call('verify_personal_delivery', delivery['args'])
-                    if result.get('status') in ('observed_in_desktop_ui', 'already_verified', 'persisted_after_reload') and SNOWFLAKE.fullmatch(str(result.get('message_id', ''))):
+                    result = await self.call('verify_personal_delivery', {k: v for k, v in delivery['args'].items() if k != 'preserve_draft'})
+                    if verified_delivery(result, delivery['args']):
                         delivery.update(status=result['status'], message_id=result['message_id'])
                 state.update(enabled=False, status='disabled', generation=state['generation'] + 1)
             elif action == 'start':
@@ -609,13 +624,19 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
         content = safe_text(content)
         inspected = await call('inspect_conversation', dict(channel_url=url, expected_sender=state['expected_sender'], include_draft=True))
         current = checked_messages(inspected, url, state['expected_sender'])
-        if not inspected.get('composer_label') or max([int(m['id']) for m in current] or [0]) != high:
+        current_high = max((int(m['id']) for m in current), default=0)
+        if current_high > high:
+            # A normal burst superseded this draft. Leave the newer DM for the next poll.
+            continue
+        label = 'REST' if inspected.get('transport') == 'discord-rest' else inspected.get('composer_label')
+        if not label or current_high != high:
             raise ValueError('conversation_changed')
         preserve = bool(inspected.get('draft_present'))
         request_id = 'auto-' + hashlib.sha256((state['expected_sender'] + '|' + url + '|' + newest['id']).encode()).hexdigest()
-        args = dict(channel_url=url, expected_sender=state['expected_sender'], composer_label=inspected['composer_label'],
-                    content=content, request_id=request_id, preserve_draft=preserve)
+        args = dict(channel_url=url, expected_sender=state['expected_sender'], composer_label=label,
+                    content=content, request_id=request_id)
         if preserve:
+            args['preserve_draft'] = True
             preserve_draft(inspected.get('draft_text', ''), request_id)
         with store.locked():
             live = store.load()
@@ -627,10 +648,14 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
             live['deliveries'][request_id] = dict(status='pending', args=args, generation=generation)
             live.update(last_send=now, sent_times=[t for t in live['sent_times'] if now - t < 3600] + [now])
             store.save(live)
-        delivered = await call('send_personal_message', dict(args, automation_generation=generation))
-        if delivered.get('status') not in ('observed_in_desktop_ui', 'already_verified', 'persisted_after_reload'):
-            delivered = await call('verify_personal_delivery', args)  # Never submit again.
-        if delivered.get('status') not in ('observed_in_desktop_ui', 'already_verified', 'persisted_after_reload') or not SNOWFLAKE.fullmatch(str(delivered.get('message_id', ''))):
+        try:
+            delivered = await call('send_personal_message', dict(args, automation_generation=generation))
+        except Exception:
+            delivered = {}  # Reconcile the original reservation; never submit again.
+        verify_args = {key: value for key, value in args.items() if key != 'preserve_draft'}
+        if not verified_delivery(delivered, args):
+            delivered = await call('verify_personal_delivery', verify_args)
+        if not verified_delivery(delivered, args):
             raise ValueError('delivery_unknown')
         with store.locked():
             live = store.load()
