@@ -582,6 +582,7 @@ async def run_worker(store):
         async with registered_client() as call:
             first = True
             generation = None
+            failures = 0
             while True:
                 with store.locked():
                     state = store.load()
@@ -593,7 +594,14 @@ async def run_worker(store):
                     if await tick(store, call, initialize=reset) == 'stopped':
                         break
                     first = False
+                    failures = 0
                 except Exception as error:
+                    # A read can lose the race with the user changing channels;
+                    # only a run of failures is a real stop, not a single blip.
+                    failures += 1
+                    if failures < 3:
+                        await asyncio.sleep(10)
+                        continue
                     with store.locked():
                         live = store.load()
                         live.update(enabled=False, status='blocked', reason='worker_guard_failed:' + type(error).__name__ + ':' + str(error)[:160], revision=live['revision'] + 1)
