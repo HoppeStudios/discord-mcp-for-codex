@@ -222,6 +222,63 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await tick(self.store, self.call, self.reply, now=1020)
         self.assertEqual(sum(name == 'send_personal_message' for name, _ in self.calls), 1)
 
+    async def test_isolated_style_is_learned_and_reused_per_dm(self):
+        import pi_bridge
+        state = self.ready_state()
+        state['conversations'].append(dict(url=OTHER, name='Other', kind='dm'))
+        state.update(enabled=False, forward_enabled=True, forward_session='old-chat', selected=[URL, OTHER])
+        self.store.save(state)
+        form = values(self.store.snapshot())
+        for url in (URL, OTHER):
+            form['isolated_style_channel_' + url.rsplit('/', 1)[1]] = True
+        result = await self.service.handle(request(method='save', rid='isolate', values=form))
+        self.assertEqual(result['isolated_style_channels'], [URL, OTHER])
+        self.assertEqual(self.store.load()['style'], ['Hi', 'Hello', 'Nice'])
+        prompts = []
+
+        class FakeBridge:
+            def call(self, tool, args):
+                if tool == 'pi_agent_prompt':
+                    prompts.append(args['content'])
+                return {'sessionId': 'fresh-chat'}
+
+        self.per_channel = {
+            URL: [message(i, OWNER, 'Alpha sample ' + str(i)) for i in range(3)] + [message(4, text='Not mine to learn')],
+            OTHER: [dict(id=str(987654321098765432+i), own=True, content='Beta sample '+str(i)) for i in range(3)],
+        }
+        with patch.object(pi_bridge, 'Bridge', FakeBridge):
+            await tick(self.store, self.call, initialize=True)
+            self.assertEqual(prompts, [])
+            self.assertEqual(len(list((self.store.directory / 'isolated-styles').glob('*.json'))), 2)
+            self.per_channel[URL] = [message(6, text='New alpha DM')]
+            self.per_channel[OTHER] = [dict(id='987654321098765440', own=False, content='New beta DM')]
+            await tick(self.store, self.call)
+            self.assertEqual(len(prompts), 2)
+            self.assertIn('Alpha sample 2', prompts[0]); self.assertNotIn('Beta sample', prompts[0])
+            self.assertIn('Beta sample 2', prompts[1]); self.assertNotIn('Alpha sample', prompts[1])
+            self.assertNotIn('Not mine to learn', prompts[0])
+            self.assertNotIn('Hi | Hello | Nice', prompts[0] + prompts[1])
+            form = values(self.store.snapshot())
+            form['isolated_style_channel_' + URL.rsplit('/', 1)[1]] = False
+            result = await self.service.handle(request(method='save', revision=1, rid='share-again', values=form))
+            self.assertEqual(result['isolated_style_channels'], [OTHER])
+            self.per_channel[URL].append(message(7, text='New shared DM'))
+            await tick(self.store, self.call)
+            self.assertEqual(len(prompts), 3)
+            self.assertIn('Hi | Hello | Nice', prompts[2]); self.assertNotIn('Alpha sample', prompts[2])
+
+    def test_isolated_style_needs_verified_own_samples_and_is_account_bound(self):
+        from auto_reply import isolated_style, forward_prompt
+        history = [message(1, OWNER, 'Own example one'), message(2, text='Not mine'),
+                   message(3, OWNER, 'Own example two')]
+        self.assertEqual(isolated_style(self.store, OWNER, URL, history), [])
+        self.assertFalse((self.store.directory / 'isolated-styles').exists())
+        prompt = forward_prompt('Fixture', URL, [message(4)], [], isolated=True)
+        self.assertIn('neutral casual tone', prompt)
+        history.append(message(5, OWNER, 'Own example three'))
+        self.assertEqual(len(isolated_style(self.store, OWNER, URL, history)), 3)
+        self.assertEqual(isolated_style(self.store, 'other.account', URL, []), [])
+
     async def test_forwarding_with_real_rest_response_shape(self):
         from contextlib import nullcontext
         from scripts.desktop_adapter_test import DesktopAdapter, FakeAPI

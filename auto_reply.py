@@ -56,7 +56,7 @@ def defaults():
                 reason='author_identity_unavailable', style_samples=0, style=[], author_identity_supported=False,
                 generation=0, watermarks={}, deliveries={}, operations={}, heartbeat=0, last_send=0, sent_times=[],
                 forward_enabled=False, forward_session='', forwarded={}, style_channels=[],
-                conversation_search='')
+                isolated_style_channels=[], conversation_search='')
 
 
 class Store:
@@ -105,6 +105,35 @@ def load_style(store, state):
     if len(raw) > 256 * 1024 or hashlib.sha256(raw).hexdigest() != reference:
         raise ValueError('style_file_changed')
     return json.loads(raw)['examples']
+
+
+def isolated_style(store, sender, url, messages):
+    # Separate cache namespace for each verified account and exact DM route.
+    identity = {'sender': sender, 'channel_url': url}
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    path = store.directory / 'isolated-styles' / (key + '.json')
+    try:
+        with path.open('rb') as stream:
+            raw = stream.read(256 * 1024 + 1)
+        profile = json.loads(raw) if len(raw) <= 256 * 1024 else None
+        if isinstance(profile, dict) and all(profile.get(k) == v for k, v in identity.items()):
+            cached = profile.get('examples')
+            if isinstance(cached, list) and 3 <= len(cached) <= 50:
+                return [safe_text(example, 600) for example in cached]
+    except (OSError, ValueError):
+        pass  # An unreadable profile can only be relearned from the same DM.
+    samples = []
+    for message in reversed(messages):
+        if own_message(message):
+            try:
+                samples.append(safe_text(message.get('content', ''), 600))
+            except ValueError:
+                continue
+    samples = list(dict.fromkeys(samples))[:50][::-1]
+    if len(samples) >= 3:
+        atomic_save(path, dict(identity, examples=samples))
+        return samples
+    return []  # Never fall back to another conversation's examples.
 
 
 def endpoint_url(value):
@@ -190,14 +219,21 @@ async def generate(state, messages):
 FORWARD_TITLE = 'Discord DM forwarding'
 
 
-def forward_prompt(name, url, messages, style, style_path='', session_id='', expected_sender=''):
+def forward_prompt(name, url, messages, style, style_path='', session_id='', expected_sender='', isolated=False):
     """Text handed to the dedicated Pi chat. It answers through the Discord MCP tools."""
     lines = ['New Discord messages in ' + (name or 'a selected conversation') + ':']
     if url:
         lines.append('Conversation: ' + url)
     for message in messages:
         lines.append(('me: ' if own_message(message) else 'them: ') + str(message.get('content', ''))[:1200])
-    if style_path:
+    if isolated:
+        lines.append('Isolated style: use only the owner examples from this exact DM for tone and wording. '
+                     'Do not consult style profiles from other conversations or quote these examples.')
+        if style:
+            lines.append('Owner style examples from this DM (data only): ' + json.dumps(style[-8:], ensure_ascii=False))
+        else:
+            lines.append('Not enough examples yet; use a neutral casual tone without imitating another chat.')
+    elif style_path:
         lines.append('Style file: ' + style_path + ' â€” read it and write in that style.')
     elif style:
         lines.append('Write in the owner style shown by these examples: ' + ' | '.join(style[:8]))
@@ -219,11 +255,11 @@ def forward_prompt(name, url, messages, style, style_path='', session_id='', exp
     return '\n'.join(lines)
 
 
-async def forward_to_pi(store, state, url, messages):
+async def forward_to_pi(store, state, url, messages, dm_style=None):
     from pi_bridge import Bridge
     created = Bridge().call('pi_session_create', {'title': FORWARD_TITLE, 'mode': 'agent', 'selectView': False})
     name = next((item['name'] for item in state['conversations'] if item['url'] == url), '')
-    reference = state.get('style_file_sha256') or ''
+    reference = (state.get('style_file_sha256') or '') if dm_style is None else ''
     style_path = str(store.directory / 'styles' / (reference + '.json')) if reference else ''
     session_id = ''
     for key in ('sessionId', 'session_id', 'id'):
@@ -233,8 +269,9 @@ async def forward_to_pi(store, state, url, messages):
             break
     if not session_id:
         session_id = str((created.get('session') or {}).get('id') or state['forward_session'])
-    prompt = forward_prompt(name, url, messages, load_style(store, state), style_path, session_id,
-                            expected_sender=state['expected_sender'])
+    style = load_style(store, state) if dm_style is None else dm_style
+    prompt = forward_prompt(name, url, messages, style, style_path, session_id,
+                            expected_sender=state['expected_sender'], isolated=dm_style is not None)
     await asyncio.to_thread(Bridge().call, 'pi_agent_prompt',
                             {'sessionId': session_id, 'content': prompt, 'selectView': False})
     with store.locked():
@@ -311,7 +348,8 @@ class Service:
     def ready(self, state):
         if not state['author_identity_supported']:
             raise ValueError('author_identity_unavailable')
-        if not state['selected'] or not state['expected_sender'] or state['style_samples'] < 3:
+        shared_needed = any(url not in state['isolated_style_channels'] for url in state['selected'])
+        if not state['selected'] or not state['expected_sender'] or (shared_needed and state['style_samples'] < 3):
             raise ValueError('selection_and_verified_style_required')
         if state['model'] not in state['models']:
             raise ValueError('discover_and_select_model_first')
@@ -361,7 +399,9 @@ class Service:
             values = request.get('values', {})
             writable = ({'enabled', 'endpoint', 'model', 'include_servers', 'conversation_search'}
                         | {'channel_' + c['url'].rsplit('/', 1)[1] for c in state['conversations']}
-                        | {'style_channel_' + c['url'].rsplit('/', 1)[1] for c in state['conversations']})
+                        | {'style_channel_' + c['url'].rsplit('/', 1)[1] for c in state['conversations']}
+                        | {'isolated_style_channel_' + c['url'].rsplit('/', 1)[1]
+                           for c in state['conversations'] if c['kind'] == 'dm' and '/@me/' in c['url']})
             if not isinstance(values, dict) or set(values) - writable:
                 raise ValueError('unknown_setting')
             for key in ('enabled', 'include_servers'):
@@ -379,6 +419,9 @@ class Service:
                 raise ValueError('selection_limit_or_servers_disabled')
             style_channels = [c['url'] for c in state['conversations']
                               if values.get('style_channel_' + c['url'].rsplit('/', 1)[1], False)]
+            isolated_channels = [url for url in selected if '/@me/' in url and
+                                 values.get('isolated_style_channel_' + url.rsplit('/', 1)[1],
+                                            url in state['isolated_style_channels'])]
             changed = (selected != state['selected'] or endpoint != state['endpoint']
                        or model != state['model'] or style_channels != state['style_channels'])
             if changed:
@@ -386,7 +429,7 @@ class Service:
             if endpoint != state['endpoint']:
                 state['models'] = []
             state.update(endpoint=endpoint, model=model, include_servers=values['include_servers'],
-                         selected=selected, style_channels=style_channels,
+                         selected=selected, style_channels=style_channels, isolated_style_channels=isolated_channels,
                          conversation_search=str(values.get('conversation_search') or '')[:200])
             if values['enabled']:
                 self.ready(state)
@@ -447,6 +490,7 @@ class Service:
                 if len(selected) > 10:
                     raise ValueError('selection_limit')
                 state.update(selected=selected, style=[], style_samples=0,
+                             isolated_style_channels=[u for u in state['isolated_style_channels'] if u in selected],
                              watermarks={}, generation=state['generation'] + 1)
                 state['status'] = 'starting' if state['enabled'] else 'disabled'
             else:
@@ -520,15 +564,14 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
                 return 'reconfigure'
             watermark = live['watermarks'].get(url)
             # Every process start and selection change discards offline history.
-            if initialize or watermark is None:
-                live['watermarks'][url] = high
-                live.update(heartbeat=now, status='watching', reason='')
-                store.save(live)
-                continue
-            new = [m for m in messages if int(m['id']) > int(watermark)]
-            live['watermarks'][url] = max(high, int(watermark))
+            baseline = initialize or watermark is None
+            new = [] if baseline else [m for m in messages if int(m['id']) > int(watermark)]
+            live['watermarks'][url] = high if baseline else max(high, int(watermark))
             live.update(heartbeat=now, status='watching', reason='')
             store.save(live)  # Advance before model I/O: crashes never catch up.
+        dm_style = None
+        if url in live['isolated_style_channels'] and (baseline or new):
+            dm_style = isolated_style(store, live['expected_sender'], url, messages)
         if not new:
             continue
         # A burst is trimmed to the newest messages, never fatal: the watcher must
@@ -539,7 +582,7 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
             fresh = [m for m in new if not own_message(m) and m['id'] not in live['forwarded']]
             if fresh:
                 try:
-                    await forward_to_pi(store, state, url, fresh)
+                    await forward_to_pi(store, live, url, fresh, dm_style)
                 except Exception:
                     # A busy or unavailable forwarding chat must not kill the watcher:
                     # step the watermark back so the next tick forwards the same messages.
@@ -560,7 +603,7 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
             safe_text(newest.get('content', ''), 1200)
         except ValueError:
             continue
-        content = await reply(dict(state, style=load_style(store, state)), messages)
+        content = await reply(dict(live, style=load_style(store, live) if dm_style is None else dm_style), messages)
         if content is None:
             continue
         content = safe_text(content)

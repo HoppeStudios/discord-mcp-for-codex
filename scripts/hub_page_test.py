@@ -113,6 +113,21 @@ class HubPageTest(unittest.TestCase):
         toggles = {w["id"] for w in walk(page["widgets"]) if w["type"] == "toggle"}
         self.assertIn("style_channel_1001", toggles)
 
+    def test_isolated_style_switch_is_per_selected_dm_and_defaults_off(self):
+        first, second, guild = conversation(1001), conversation(1002), conversation(1003, 'server')
+        state = snapshot(conversations=[first, second, guild], selected=[first['url'], second['url'], guild['url']],
+                         isolated_style_channels=[second['url']])
+        page = hub_page.render(state)
+        self.assert_contract(page)
+        toggles = {w['id'] for w in walk(page['widgets']) if w['type'] == 'toggle'}
+        self.assertIn('isolated_style_channel_1001', toggles)
+        self.assertIn('isolated_style_channel_1002', toggles)
+        self.assertNotIn('isolated_style_channel_1003', toggles)
+        form = hub_page.values(state)
+        self.assertIs(form['isolated_style_channel_1001'], False)
+        self.assertIs(form['isolated_style_channel_1002'], True)
+        self.assertNotIn('isolated_style_channel_1003', form)
+
     def test_add_remove_round_trip_keeps_selection_stable(self):
         first, second = conversation(1001), conversation(1002)
         state = snapshot(conversations=[first, second], selected=[second["url"]])

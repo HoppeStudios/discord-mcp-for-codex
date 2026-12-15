@@ -75,10 +75,13 @@ def values(snapshot):
     }
     selected = set(snapshot.get("selected", []))
     style_sources = set(snapshot.get("style_channels", []))
+    isolated = set(snapshot.get("isolated_style_channels", []))
     for conversation in _conversations(snapshot):
         key = _channel_id(conversation["url"])
         result[key] = conversation["url"] in selected
         result["style_" + key] = conversation["url"] in style_sources
+        if conversation["kind"] == "dm" and conversation["url"] in selected:
+            result["isolated_style_" + key] = conversation["url"] in isolated
     return result
 
 
@@ -105,7 +108,6 @@ def _avatar(conversation):
 def _conversation_controls(snapshot, conversations):
     """The whole on/off surface, inline: the installed Hub ignores popup widgets."""
     selected = set(snapshot.get("selected", []))
-    style = set(snapshot.get("style_channels", []))
     widgets = [
         {"type": "toggle", "id": "include_servers", "label": "Include server channels"},
         _text("Server chats are recent-only: at most 15, in Discord's own sidebar order. "
@@ -117,11 +119,17 @@ def _conversation_controls(snapshot, conversations):
     ]
     available = [c for c in _filtered(snapshot, conversations) if c["url"] not in selected]
     chosen = [c for c in conversations if c["url"] in selected]
+    widgets.append(_text("Isolated style learns only from your own messages in that DM, once you save "
+                         "and the watcher polls. Off uses the shared style. Until three examples are available, "
+                         "isolated replies use a neutral tone."))
     widgets.append(_section("Your conversations", chosen and [
         widget
         for conversation in chosen
         for widget in (*_avatar(conversation),
                        _text(_identity(conversation)),
+                       *([{"type": "toggle", "id": "isolated_style_" + _channel_id(conversation["url"]),
+                           "label": "Isolated style for " + (conversation["name"] or conversation["url"])}]
+                         if conversation["kind"] == "dm" else []),
                        {"type": "toggle", "id": "style_" + _channel_id(conversation["url"]),
                         "label": "Learn style from " + (conversation["name"] or conversation["url"])},
                        _button("－ Remove " + (conversation["name"] or conversation["url"]),
