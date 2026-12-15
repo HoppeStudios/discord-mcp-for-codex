@@ -147,8 +147,17 @@ def own_message(message):
     return message.get('own') is True
 
 
+def sender_username(result):
+    sender = result.get('sender')
+    if isinstance(sender, dict):
+        sender = sender.get('username')
+    elif result.get('transport') != 'discord-rest':
+        return ''
+    return sender if isinstance(sender, str) else ''
+
+
 def checked_messages(result, url, sender):
-    if (result.get('sender', {}).get('username') != sender or result.get('channel_url') != url
+    if (sender_username(result) != sender or result.get('channel_url') != url
             or result.get('author_identity_supported') is not True):
         raise ValueError('author_identity_unavailable')
     messages = result.get('messages')
@@ -242,13 +251,13 @@ class Service:
 
     async def refresh(self, state):
         identity = await self.call('personal_identity', {})
-        sender = identity.get('sender', {}).get('username', '')
+        sender = sender_username(identity)
         if identity.get('status') != 'visible_account_verified' or not USERNAME.fullmatch(sender):
             raise ValueError('sender_unavailable')
         if state['expected_sender'] and sender != state['expected_sender']:
             raise ValueError('sender_mismatch')
         result = await self.call('list_conversations', {'include_servers': state['include_servers']})
-        if result.get('sender', {}).get('username') != sender:
+        if sender_username(result) != sender:
             raise ValueError('sender_mismatch')
         items = result.get('conversations', [])
         if not isinstance(items, list) or len(items) > 80:
@@ -315,7 +324,7 @@ class Service:
         from pi_bridge import Bridge, ensure_session
         session = state['forward_session'] or await asyncio.to_thread(
             ensure_session, Bridge(), FORWARD_TITLE, state['model'])
-        state.update(forward_enabled=True, forward_session=session)
+        state.update(forward_enabled=True, forward_session=session, status='starting', reason='')
 
 
     async def handle(self, request):
@@ -495,7 +504,7 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
         # Forwarding works without a learned style; it only needs a selection.
         raise ValueError('select_conversations_first')
     identity = await call('personal_identity', {})
-    if (identity.get('status') != 'visible_account_verified' or identity.get('sender', {}).get('username') != state['expected_sender']
+    if (identity.get('status') != 'visible_account_verified' or sender_username(identity) != state['expected_sender']
             or identity.get('author_identity_supported') is not True):
         raise ValueError('author_identity_unavailable')
     generation = state['generation']

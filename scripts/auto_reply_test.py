@@ -222,6 +222,51 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await tick(self.store, self.call, self.reply, now=1020)
         self.assertEqual(sum(name == 'send_personal_message' for name, _ in self.calls), 1)
 
+    async def test_forwarding_with_real_rest_response_shape(self):
+        from contextlib import nullcontext
+        from scripts.desktop_adapter_test import DesktopAdapter, FakeAPI
+        import pi_bridge
+
+        api = FakeAPI()
+        adapter = DesktopAdapter(api, self.temp.name, lambda _: nullcontext())
+        self.ready_state()
+        state = self.store.load()
+        state.update(enabled=False, forward_enabled=True, forward_session='old-chat')
+        self.store.save(state)
+        captured = []
+
+        class FakeBridge:
+            def call(self, tool, args):
+                captured.append((tool, args))
+                return {'sessionId': 'new-chat'} if tool == 'pi_session_create' else {}
+
+        async def call(name, args):
+            self.assertIn(name, ('personal_identity', 'read_messages'))
+            return getattr(adapter, name)(**args)
+
+        def raw(index, author_id, content):
+            return dict(id=message(index)['id'], content=content,
+                        author=dict(id=author_id, global_name='Same display name'))
+
+        owner_id = api.call('GET', '/users/@me')['id']
+        other_id = '220637840310534154'
+        api.history = [raw(0, other_id, 'Offline history')]
+        with patch.object(pi_bridge, 'Bridge', FakeBridge):
+            await tick(self.store, call, initialize=True)
+            self.assertEqual(captured, [])
+            api.history += [raw(1, owner_id, 'Own reply'), raw(2, other_id, 'New incoming DM')]
+            await tick(self.store, call)
+            await tick(self.store, call)
+        self.assertEqual([tool for tool, _ in captured], ['pi_session_create', 'pi_agent_prompt'])
+        self.assertEqual(captured[1][1]['sessionId'], 'new-chat')
+        self.assertIn('New incoming DM', captured[1][1]['content'])
+        self.assertNotIn('Own reply', captured[1][1]['content'])
+        self.assertNotIn('Offline history', captured[1][1]['content'])
+        self.assertEqual(api.sent, 0)
+        api.history.append(raw(3, None, 'Unverified author'))
+        with self.assertRaisesRegex(ValueError, 'author_identity_unavailable'):
+            await tick(self.store, call)
+
     async def test_forwarding_reaches_pi_chat_once_per_message(self):
         import pi_bridge
         self.ready_state()

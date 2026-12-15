@@ -12,6 +12,7 @@ import time
 import unicodedata
 
 ROUTE = re.compile(r'https://discord\.com/channels/(?:@me|[0-9]{10,22})/[0-9]{10,22}')
+SNOWFLAKE = re.compile(r'[0-9]{10,22}')
 USERNAME = re.compile(r'[a-z0-9_.]{2,32}')
 REQUEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,119}')
 LOCAL_LOCK = threading.Lock()
@@ -80,8 +81,10 @@ class DesktopAdapter:
 
     def guard(self, channel_url, expected_sender):
         valid_route(channel_url)
-        if self.api.call('GET', '/users/@me')['username'] != expected_sender:
+        account = self.api.call('GET', '/users/@me')
+        if account['username'] != expected_sender:
             raise RuntimeError('sender_mismatch: the session account is not the expected sender.')
+        return account
 
     def personal_identity(self):
         with self.session():
@@ -123,19 +126,27 @@ class DesktopAdapter:
                     'conversations':self.api_conversations(), 'transport':'discord-rest',
                     'scope':'All direct-message channels of the signed-in account.'}
 
-    def api_messages(self, channel_url, limit=30):
-        return [{'id':m['id'], 'author':(m.get('author') or {}).get('global_name') or (m.get('author') or {}).get('username'),
-                 'content':m.get('content') or '', 'timestamp':m.get('timestamp')}
-                for m in self.api.messages(self.api.channel_id(channel_url), limit)]
+    def api_messages(self, channel_url, limit=30, owner_id=None):
+        messages = []
+        for raw in self.api.messages(self.api.channel_id(channel_url), limit):
+            author = raw.get('author') or {}
+            author_id = author.get('id')
+            own = (owner_id == author_id if owner_id and isinstance(author_id, str)
+                   and SNOWFLAKE.fullmatch(author_id) else None)
+            messages.append({'id': raw['id'], 'author': author.get('global_name') or author.get('username'),
+                             'content': raw.get('content') or '', 'timestamp': raw.get('timestamp'), 'own': own})
+        return messages
 
     def inspect_conversation(self, channel_url: str, expected_sender: str, include_draft: bool = False):
         with self.session():
-            self.guard(channel_url, expected_sender)
+            owner_id = self.guard(channel_url, expected_sender).get('id')
+            if not isinstance(owner_id, str) or not SNOWFLAKE.fullmatch(owner_id):
+                owner_id = None
             result = {'status':'inspected', 'sender':expected_sender, 'channel_url':channel_url,
                       'transport':'discord-rest', 'composer_label':None, 'draft_present':None,
-                      'messages':self.api_messages(channel_url, 100)[-100:],
+                      'messages':self.api_messages(channel_url, 100, owner_id),
                       'history_scope':'Most recent REST messages; not complete history',
-                      'author_identity_supported':True}
+                      'author_identity_supported':owner_id is not None}
             if include_draft:
                 result['draft_text'] = None
                 result['draft_inline_images'] = []
@@ -145,7 +156,7 @@ class DesktopAdapter:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
             raise ValueError('limit must be from 1 to 100.')
         result = self.inspect_conversation(channel_url, expected_sender)
-        result['messages'] = result['messages'][-limit:]
+        result['messages'] = sorted(result['messages'], key=lambda message: int(message['id']))[-limit:]
         return result
 
     def receipt_path(self, request_id):
