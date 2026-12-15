@@ -204,8 +204,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'style_file_changed'):
             load_style(self.store, state)
 
-    async def test_discovery_prefers_regular_qwen_but_preserves_user_selection(self):
-        models = ['fixture-other', 'Qwen-Test-Unbound', 'Qwen-Test']
+    async def test_discovery_prefers_unbound_qwen_but_preserves_user_selection(self):
+        models = ['fixture-other', 'Qwen-Test', 'Qwen-Test-Unbound']
         self.service.model_api = lambda *_: {'data': [{'id': m} for m in models]}
         self.assertEqual((await self.service.handle(request(action='models')))['model'], models[2])
         state = self.store.load()

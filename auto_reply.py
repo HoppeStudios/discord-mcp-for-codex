@@ -388,7 +388,7 @@ class Service:
                 state['models'] = list(dict.fromkeys(models))
                 if state['model'] not in models:
                     qwen = [m for m in models if 'qwen' in m.casefold()]
-                    state['model'] = next((m for m in qwen if 'unbound' not in m.casefold()), (qwen or models)[0])
+                    state['model'] = next((m for m in qwen if 'unbound' in m.casefold()), (qwen or models)[0])
             elif action == 'style':
                 await self.learn(state)
                 style_profile = dict(schema=1, sender=state['expected_sender'], examples=state['style'])

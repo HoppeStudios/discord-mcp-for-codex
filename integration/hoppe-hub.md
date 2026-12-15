@@ -41,7 +41,7 @@ of Git.
    conversations are rendered, DMs first. Nothing is preselected.
 4. Discover models at a credential-free loopback OpenAI-compatible `/v1` endpoint.
    No cloud inference, ambient proxy, redirect or account credential is used.
-   Refresh Models prefers standard Qwen if no valid model is already selected.
+   Refresh Models prefers unbound Qwen if no valid model is already selected.
 5. Learn style only when a registered transport identifies every message author
    by a verified exact profile username and bot status. At least three verified
    own samples are required. The Hub shows the path to the local JSON file under
