@@ -1,6 +1,7 @@
 """Synthetic backend tests. No live Discord, registered processes, tasks or model calls."""
 import asyncio
 import copy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from auto_reply import APP_ID, Service, Store, checked_messages, defaults, endpoint_url, generate, load_style, own_message, safe_text, tick
+from auto_reply import APP_ID, Service, Store, checked_messages, defaults, drain_forward_archives, endpoint_url, generate, load_style, own_message, safe_text, tick
 from auto_reply_runtime import file_lock
 from hub_page import values
 
@@ -175,11 +176,13 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.messages = [message(0, OWNER, 'One'), message(1, OWNER, 'Two'), message(2, OWNER, 'Three')]
         state = self.store.load()
         state.update(style_channels=[URL], enabled=False)
+        state['conversations'].append(dict(url=OTHER, name='Other', kind='dm', composer_label=''))
         self.store.save(state)
         await self.service.handle(request(action='style'))
         self.assertTrue(self.store.load()['style_file_sha256'])
         form = values(self.store.snapshot())
         form['style_channel_' + URL.rsplit('/', 1)[1]] = False
+        form['style_channel_' + OTHER.rsplit('/', 1)[1]] = True
         result = await self.service.handle(request(method='save', revision=1, rid='reset', values=form))
         self.assertEqual(result['style_samples'], 0)
         self.assertNotIn('style_file', result)
@@ -389,13 +392,65 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('mcp_discord_personal_verify_personal_delivery', content)
         self.assertNotIn('mcp_discord_personal_prepare_personal_message', content)
         self.assertNotIn('Notepad', content)
-        self.assertIn('pi_session_archive on session chat-1', content)
-        self.assertIn('same sessionId and archived=true', content)
-        self.assertIn('do not resend', content)
+        self.assertIn('forwarding service archives', content)
+        self.assertNotIn('pi_session_archive', content)
+        entry, = self.store.load()['forward_archives'].values()
+        self.assertEqual(entry['session_id'], 'chat-1')
         self.assertFalse(sent[1][1]['selectView'])
         await tick(self.store, self.call, self.reply, now=1020)
         self.assertEqual(len(sent), 2)  # Deduplicated by message id.
         self.assertNotIn('forwarded', await self.service.handle(request(method='read')))
+
+    async def test_direct_ready_preserves_style_when_reply_selection_does_not_change_sources(self):
+        state = self.ready_state()
+        state.update(enabled=False, style_channels=[URL])
+        state['conversations'].append(dict(url=OTHER, name='Other', kind='dm', composer_label=''))
+        self.store.save(state)
+        self.messages = [message(i, OWNER, text) for i, text in enumerate(['One', 'Two', 'Three'])]
+        learned = await self.service.handle(request(action='style'))
+        added = await self.service.handle(request(action='add:channel_' + OTHER.rsplit('/', 1)[1], revision=1, rid='add'))
+        self.assertEqual(added['style_file'], learned['style_file'])
+        self.assertEqual(added['style_samples'], 3)
+        form = values(self.store.snapshot())
+        form.pop('style_channel_' + URL.rsplit('/', 1)[1])
+        form['endpoint'] = 'http://127.0.0.1:8082/v1'
+        changed = await self.service.handle(request(method='save', revision=2, rid='endpoint', values=form))
+        self.assertEqual(changed['style_samples'], 3)
+        self.assertEqual(changed['style_channels'], [URL])
+        self.assertFalse(any('send' in name for name, _ in self.calls))
+
+    def test_archive_queue_checks_sidebar_after_uncertain_write_and_keeps_unverified_chats(self):
+        import pi_bridge
+        self.store = Store(Path(self.temp.name) / 'auto-replies')
+        state = self.ready_state()
+        rid = 'forward-' + 'a' * 64
+        unseen = 'forward-' + 'b' * 64
+        both = dict(channel_url=URL, sender=OWNER, created=1, next_at=0, check=False)
+        state['forward_archives'] = {rid: dict(both, session_id='exact-target'), unseen: dict(both, session_id='leave-visible')}
+        self.store.save(state)
+        path = self.store.directory.parent / (hashlib.sha256(rid.encode()).hexdigest() + '.json')
+        receipt = dict(transport='discord-rest', status='sent', channel_url=URL, sender=OWNER, message_id=message(7)['id'])
+        path.write_text(json.dumps(receipt), 'utf-8')
+        calls = []
+        class FakeBridge:
+            def call(self, tool, args):
+                calls.append((tool, args))
+                if tool == 'pi_session_archive':
+                    raise pi_bridge.PiTransportUncertain('response lost after possibly archiving')
+                return {'sessions': [dict(id='exact-target', title='Discord DM forwarding', archived=True)]}
+            def close(self):
+                pass
+        with patch.object(pi_bridge, 'Bridge', lambda **_: FakeBridge()):
+            drain_forward_archives(self.store, now=10)
+            self.assertEqual(calls, [])
+            receipt['verified_own_history'] = True
+            path.write_text(json.dumps(receipt), 'utf-8')
+            drain_forward_archives(self.store, now=20)
+            drain_forward_archives(self.store, now=30)
+            drain_forward_archives(self.store, now=60)
+        self.assertEqual(calls, [('pi_session_archive', {'sessionId':'exact-target'}),
+                                 ('pi_session_list', dict(search='Discord DM forwarding', includeArchived=True, limit=100, offset=0))])
+        self.assertEqual(set(self.store.load()['forward_archives']), {unseen})
 
     async def test_forwarding_a_burst_keeps_the_worker_alive_and_trims_to_the_newest(self):
         import pi_bridge

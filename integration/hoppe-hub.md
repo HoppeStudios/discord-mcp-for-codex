@@ -65,6 +65,21 @@ of Git.
    never sends anything to Discord. "Stop forwarding" turns it off without
    touching the reply worker.
 
+## Forwarding chat archival
+
+After the personal MCP verifies the exact reply in Discord history, the watcher
+archives that forwarding session by its saved Pi ID. Archival is processed in
+bounded batches, does not send anything, and does not change the active view.
+Following uncertain transport outcomes the watcher reads Pi metadata before
+another archive attempt; explicit refusals remain visible for manual review.
+Unverified deliveries are never archived automatically. The Diagnostics tab
+shows the number of tracked pending and manual cases.
+
+A learned shared style stays valid when the model, endpoint or reply selection
+changes without changing its effective learning sources. If those sources or
+the signed-in account change, learn the style again before enabling direct
+replies. Manual re-learning alone does not enable automation.
+
 ## Backend safety and recovery
 
 State lives in an `auto-replies` subdirectory of the unchanged personal receipt

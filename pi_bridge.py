@@ -35,28 +35,47 @@ def read_descriptor(path=None):
     return url, token
 
 
+class PiTransportUncertain(ValueError):
+    """The local endpoint may have received the operation; do not blindly replay it."""
+
+
 class Bridge:
     """Minimal streamable-HTTP MCP client: one initialize, then tools/call."""
 
-    def __init__(self, path=None, opener=None):
+    def __init__(self, path=None, opener=None, timeout=60):
         self.path, self.opener, self.session = path, opener, None
+        self.timeout = timeout
 
     def _post(self, body, headers):
         data = json.dumps(body, ensure_ascii=False).encode('utf-8')
         request = urllib.request.Request(read_url(self.path), data=data, headers=headers, method='POST')
         handler = self.opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with handler.open(request, timeout=60) as response:
+            with handler.open(request, timeout=self.timeout) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
                 session = response.headers.get('mcp-session-id')
         except urllib.error.HTTPError as error:
-            if error.code in (404, 400) and self.session:
-                self.session = None  # Expired control-plane session: re-initialize once.
-                return self._post(body, headers)
-            raise ValueError('pi_desktop_unavailable')
+            if error.code in (408, 429, 500, 502, 503, 504):
+                raise PiTransportUncertain('pi_desktop_temporarily_unavailable') from error
+            raise ValueError('pi_desktop_http_' + str(error.code)) from error
+        except OSError as error:
+            raise PiTransportUncertain('pi_desktop_transport_unavailable') from error
         if len(raw) > 4 * 1024 * 1024:
             raise ValueError('pi_desktop_response_too_large')
         return json.loads(raw), session
+
+    def close(self):
+        if self.session:
+            try:
+                url, token = read_descriptor(self.path)
+                request = urllib.request.Request(url, headers=self._headers(token), method='DELETE')
+                handler = self.opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with handler.open(request, timeout=self.timeout):
+                    pass
+            except (OSError, ValueError):
+                pass
+            finally:
+                self.session = None
 
     def _headers(self, token):
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',

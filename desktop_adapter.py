@@ -214,7 +214,7 @@ class DesktopAdapter:
                         (int(message['id']) > receipt.get('high_water_id', 0)
                          and (int(message['id']) >> 22) + 1420070400000 >= receipt['not_before_ms']))]
         if receipt['status'] != 'prepared_not_sent' and len(matches) == 1:
-            receipt.update(status='sent', message_id=matches[0])
+            receipt.update(status='sent', message_id=matches[0], verified_own_history=True)
             self.save(path, receipt)
             return {'status':'sent', 'transport':'discord-rest', 'message_id':matches[0],
                     'channel_url':receipt['channel_url'], 'request_receipt_preserved':True}

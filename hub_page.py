@@ -118,6 +118,13 @@ def _controls(snapshot):
     direct = snapshot.get("enabled", False)
     forwarding = snapshot.get("forward_enabled", False)
     running = snapshot.get("worker_running", False)
+    shared_needed = set(snapshot.get("selected", [])) - set(snapshot.get("isolated_style_channels", []))
+    if not snapshot.get("selected"):
+        readiness = "Select at least one conversation before starting direct replies."
+    elif shared_needed and snapshot.get("style_samples", 0) < 3:
+        readiness = "Open Writing style and choose Learn shared style. At least three verified messages you wrote are required."
+    else:
+        readiness = "Style and selection are ready. Direct replies still require a configured local model and verified account."
     return [
         _section("Live controls", [
             _text(f"Status: {_status(snapshot)} · Worker: {'running' if running else 'stopped'}"),
@@ -125,6 +132,7 @@ def _controls(snapshot):
             if (direct or forwarding) and not running else _text("Choose a reply mode below. Changes apply to new messages only."),
         ]),
         _section("Direct replies · " + ("On" if direct else "Off"), [
+            _text(readiness),
             _text("The local model composes replies. Configure it under Local model."),
             {"type": "toggle", "id": "enabled", "label": "Enable direct replies when saving"},
             _button("Start direct replies", "start"),
@@ -224,6 +232,8 @@ def _diagnostics_tab(snapshot):
             _text("Discord account: " + (snapshot.get("expected_sender") or "Not verified")),
             _text("Message authors are checked using the verified Discord account ID, not display names."),
             *([_text("Backend detail: " + reason)] if reason else []),
+            _text(f"Forwarding chat archives: {snapshot.get('archive_pending', 0)} pending verification or archival; "
+                  f"{snapshot.get('archive_manual', 0)} need manual review."),
             _button("Refresh status", "status"),
         ]),
         _section("Uncertain delivery", [
