@@ -100,6 +100,10 @@ def install(args):
                          ('hub_page.py',source/'hub_page.py'), ('hub-provider.py',source/'scripts/hub-provider.py'),
                          ('register-hub.py',source/'scripts/register-hub.py'), ('pi_bridge.py',source/'pi_bridge.py'), ('LICENSE',source/'LICENSE')]:
         shutil.copyfile(origin,dest/name)
+    # Provenance travels with the payload so an installed build can be traced to its commit.
+    provenance = source/'hub-build.json'
+    if provenance.exists():
+        shutil.copyfile(provenance,dest/'hub-build.json')
     manifest = {'transport':'desktop-uia', 'version':'0.2.10', 'data_dir':str(data),
                 'files':{name:digest(dest/name) for name in ('desktop_adapter.py','desktop_input.py','launch-desktop.py','desktop-schedule-worker.py','desktop-schedule-run.ps1','auto_reply.py','auto_reply_runtime.py','hub_page.py','hub-provider.py','register-hub.py','pi_bridge.py','LICENSE')},
                 'python_sha256':digest(sys.executable), 'dependencies':dependencies}
