@@ -208,10 +208,10 @@ def forward_prompt(name, url, messages, style, style_path='', session_id=''):
 
 async def forward_to_pi(store, state, url, messages):
     from pi_bridge import Bridge
+    created = Bridge().call('pi_session_create', {'title': FORWARD_TITLE, 'mode': 'agent', 'selectView': False})
     name = next((item['name'] for item in state['conversations'] if item['url'] == url), '')
     reference = state.get('style_file_sha256') or ''
     style_path = str(store.directory / 'styles' / (reference + '.json')) if reference else ''
-    created = Bridge().call('pi_session_create', {'title': FORWARD_TITLE, 'mode': 'agent'})
     session_id = ''
     for key in ('sessionId', 'session_id', 'id'):
         value = created.get(key)

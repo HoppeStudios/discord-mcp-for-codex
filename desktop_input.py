@@ -111,7 +111,6 @@ class NativeEditorInput:
         if not editor.IsEnabled or (editor.IsOffscreen and not minimized):
             raise RuntimeError('editor_unavailable: make the Discord editor visible before input.')
         before = self.gui.GetForegroundWindow()
-        cursor = self.gui.GetCursorPos()
         try:
             # Use Windows' supported application activation by the verified PID,
             # not keyboard shortcuts or an input-thread attachment workaround.
@@ -135,15 +134,16 @@ class NativeEditorInput:
             self.checkpoint()
             yield
         finally:
-            # Restore only our own transient activation, never a user's switch.
+            # Restore only our own transient activation, never a user's switch. A mouse
+            # move is not a switch, so it must not keep Discord in front of the owner.
             current = self.gui.GetForegroundWindow()
-            if current in (before, self.ui.hwnd) and self.gui.GetCursorPos() == cursor:
+            if current == self.ui.hwnd and before and before != self.ui.hwnd and self.gui.IsWindow(before):
                 try:
-                    if current == self.ui.hwnd and before and before != self.ui.hwnd and self.gui.IsWindow(before):
-                        self.gui.SetForegroundWindow(before)
-                finally:
-                    if minimized and not self.gui.IsIconic(self.ui.hwnd):
-                        self.ui.minimize_window()
+                    self.gui.SetForegroundWindow(before)
+                except Exception:
+                    pass  # Windows may refuse; the owner keeps whatever window they see.
+            if minimized and not self.gui.IsIconic(self.ui.hwnd):
+                self.ui.minimize_window()
 
     def type_text(self, editor, text, state):
         with self.focused(editor, state):
