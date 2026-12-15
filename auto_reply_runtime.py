@@ -76,7 +76,10 @@ async def registered_client():
                     raise ValueError('registered_tool_unavailable')
                 result = await session.call_tool(name, args)
                 if result.isError:
-                    raise ValueError('registered_tool_error')
+                    # A bare reason code hid which tool failed and why; keep the
+                    # first line of the tool's own message so a block is diagnosable.
+                    detail = (result.content[0].text if result.content else '').split('\n')[0][:160]
+                    raise ValueError('registered_tool_error:%s:%s' % (name, detail))
                 value = result.structuredContent or json.loads(result.content[0].text)
                 if not isinstance(value, dict):
                     raise ValueError('invalid_tool_result')
