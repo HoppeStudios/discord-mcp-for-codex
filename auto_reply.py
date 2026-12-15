@@ -272,10 +272,8 @@ def forward_prompt(name, url, messages, style, style_path='', session_id='', exp
     if session_id:
         lines.append('4. The forwarding service archives this chat after verified delivery. '
                      'Do not archive manually or resend to trigger archival.')
-    lines.append('Authorization for this run: the owner authorizes this send. The general rule that a denied '
-                 'send is never replayed applies to a retry of that same delivery, not to this new incoming '
-                 'message with its own id and request_id. Do not ask for the id, do not stop at step 0, and '
-                 'do not answer with a question: call the three tools above now.')
+    lines.append('Authorization for this run: the owner authorizes this send. Do not ask for the id, '
+                 'do not stop at step 0, and do not answer with a question: call the three tools above now.')
     return '\n'.join(lines)
 
 
