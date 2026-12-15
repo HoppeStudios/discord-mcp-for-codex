@@ -295,6 +295,7 @@ async def forward_to_pi(store, state, url, messages, dm_style=None):
                             expected_sender=state['expected_sender'], isolated=dm_style is not None)
     await asyncio.to_thread(bridge.call, 'pi_agent_prompt',
                             {'sessionId': session_id, 'content': prompt, 'selectView': False})
+    start_typing(store, url, session_id)
     with store.locked():
         live = store.load()
         for message in messages:
@@ -310,6 +311,52 @@ async def forward_to_pi(store, state, url, messages, dm_style=None):
                 sender=state['expected_sender'], created=time.time(), next_at=0, check=False)
 
         store.save(live)
+
+
+TYPING_INTERVAL_SECONDS = 8
+TYPING_MAX_SECONDS = 60
+_typing_tasks = set()
+
+
+async def keep_typing(store, url, session_id, api_factory=None, bridge_factory=None):
+    """Show Discord's “X is typing…” while the reply model works.
+
+    The indicator only lasts seconds, so repeat POST /channels/{id}/typing at a
+    fixed interval until the agent turn ends or the cap is reached. The model
+    itself never sends these requests; the watcher owns the indicator.
+    """
+    from discord_api import DiscordAPI
+    api = api_factory() if api_factory else DiscordAPI(store.directory)
+    channel = api.channel_id(url)
+    if not channel:
+        return
+    bridge = bridge_factory() if bridge_factory else None
+    deadline = time.time() + TYPING_MAX_SECONDS
+    seen_running = False
+    while time.time() < deadline:
+        try:
+            await asyncio.to_thread(api.typing, channel)
+        except Exception:
+            return  # Token lost or channel gone: stop quietly.
+        if bridge is None:
+            from pi_bridge import Bridge
+            bridge = Bridge()
+        try:
+            status = await asyncio.to_thread(bridge.call, 'pi_agent_status', {'sessionId': session_id})
+            running = bool((status or {}).get('status', {}).get('isRunning'))
+        except Exception:
+            running = True  # Status unavailable: keep the indicator until the cap.
+        seen_running = seen_running or running
+        if seen_running and not running:
+            return
+        await asyncio.sleep(TYPING_INTERVAL_SECONDS)
+
+
+def start_typing(store, url, session_id):
+    task = asyncio.create_task(keep_typing(store, url, session_id))
+    _typing_tasks.add(task)
+    task.add_done_callback(_typing_tasks.discard)
+    return task
 
 
 def verified_forward_receipt(store, request_id, entry):
@@ -723,7 +770,11 @@ async def tick(store, call, reply=generate, now=None, initialize=False):
             safe_text(newest.get('content', ''), 1200)
         except ValueError:
             continue
-        content = await reply(dict(live, style=load_style(store, live) if dm_style is None else dm_style), messages)
+        typing_task = asyncio.create_task(keep_typing(store, url, ''))
+        try:
+            content = await reply(dict(live, style=load_style(store, live) if dm_style is None else dm_style), messages)
+        finally:
+            typing_task.cancel()
         if content is None:
             continue
         content = safe_text(content)

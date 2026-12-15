@@ -259,7 +259,9 @@ class DiscordAPI:
 
     def send(self, channel_id, content, token=None):
         return self.call('POST', f'/channels/{channel_id}/messages', token, {'content': content})
-
+    def typing(self, channel_id, token=None):
+        """Show 'X is typing…' in a channel; the indicator only lasts seconds."""
+        return self.call('POST', f'/channels/{channel_id}/typing', token)
     def channel_id(self, channel_url):
         match = CHANNEL_ID.search(channel_url or '')
         if not match:
