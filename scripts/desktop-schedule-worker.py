@@ -174,7 +174,7 @@ def job_lock(directory):
 def runtime_descriptor():
     root = Path(__file__).resolve().parent
     manifest = json.loads((root / 'manifest.json').read_text('utf-8'))
-    if manifest.get('transport') != 'desktop-uia':
+    if manifest.get('transport') != 'discord-rest':
         raise ValueError('wrong_runtime_transport')
     for name, digest in manifest['files'].items():
         if Path(name).name != name or hashlib.sha256((root / name).read_bytes()).hexdigest() != digest:

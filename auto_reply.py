@@ -142,8 +142,8 @@ def safe_text(value, maximum=600):
 
 
 def own_message(message):
-    # UIA exposes an author header only for other people's messages, so a message
-    # without one was written by the signed-in account.
+    # The API marks authorship explicitly, so a message flagged as ours is one the
+    # signed-in account already sent.
     return message.get('own') is True
 
 

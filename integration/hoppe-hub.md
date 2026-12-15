@@ -6,7 +6,7 @@ Desktop payload 0.2.10 includes application-owned Settings and Help pages and an
 opt-in backend. Hub renders semantic controls with its native design system.
 It does not own the backend or keep it alive.
 
-**Own messages are recognised by the visible author.** The UIA adapter reads the
+**Own messages are recognised by the verified account.** The adapter reads the
 signed-in display name from the account panel and marks a message `own` only when
 its visible author equals that name, so grouped messages from other people are
 never counted as yours. The username alone never qualifies as identity. The worker
@@ -33,7 +33,7 @@ of Git.
 
 1. Open Discord's Settings page in Hub. All channels are unselected and automation
    is off on first use. Opening the page only reads application state.
-2. Refresh conversations to read the visible account and currently UIA-exposed
+2. Refresh conversations to read the verified account and its direct-message
    DM links through registered MCP. Server links are optional: save the server
    toggle before refreshing. Discovery is not complete account history. Missing
    links require opening/exposing them in Discord yourself.

@@ -25,7 +25,7 @@ async def main(args):
                 state = identity.structuredContent
                 if not state:
                     state = json.loads(identity.content[0].text)
-                assert state['transport'] == 'Windows UI Automation',state
+                assert state['transport'] == 'discord-rest',state
                 assert state['browser_required'] is False
                 result = await session.call_tool('read_messages',{'channel_url':state['channel_url'], 'expected_sender':state['sender']['username'], 'limit':3})
                 assert not result.isError,result

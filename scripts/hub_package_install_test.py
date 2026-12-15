@@ -1,4 +1,4 @@
-"""Synthetic package tests: no Discord access, tasks, servers, or live registrations."""
+﻿"""Synthetic package tests: no Discord access, tasks, servers, or live registrations."""
 from contextlib import nullcontext
 import hashlib
 import importlib.util
@@ -126,7 +126,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(config.read_text(), before)
 
     def test_payload_integrity_runtime_dependencies_and_receipts(self):
-        manifest = dict(transport='desktop-uia', data_dir=str(self.data),
+        manifest = dict(transport='discord-rest', data_dir=str(self.data),
             python_sha256=adapter.digest(sys.executable), files={self.old.name:adapter.digest(self.old)},
             dependencies={name:'fixture' for name in adapter.DEPENDENCIES})
         path = self.old.parent / 'manifest.json'
@@ -142,7 +142,7 @@ class PackageTests(unittest.TestCase):
                 adapter.verify_payload(self.old, sys.executable)
 
     def test_real_installer_preserves_settings_and_receipts(self):
-        manifest = dict(transport='desktop-uia', data_dir=str(self.data),
+        manifest = dict(transport='discord-rest', data_dir=str(self.data),
             python_sha256=adapter.digest(sys.executable), files={self.old.name:adapter.digest(self.old)},
             dependencies={name:'fixture' for name in adapter.DEPENDENCIES})
         (self.old.parent / 'manifest.json').write_text(json.dumps(manifest))
@@ -212,7 +212,7 @@ class PackageTests(unittest.TestCase):
         (scripts / 'hub_package_install.py').write_text(
             "from pathlib import Path\nPath(__file__).with_name('executed').write_text('fixture')\n")
         manifest_path = self.old.parent / 'manifest.json'
-        manifest = dict(transport='desktop-uia', python_sha256='0' * 64)
+        manifest = dict(transport='discord-rest', python_sha256='0' * 64)
         manifest_path.write_text(json.dumps(manifest))
         env = dict(os.environ, USERPROFILE=str(self.home), PSModulePath=str(self.root / 'foreign-modules'))
         args = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(entrypoint),

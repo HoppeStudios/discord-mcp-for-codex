@@ -60,7 +60,7 @@ foreach ($path in @($descriptor.command,$descriptorPath,$manifestPath)) {
     }
 }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-if ($manifest.transport -ne 'desktop-uia' -or
+if ($manifest.transport -ne 'discord-rest' -or
     $manifest.python_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
     (Get-FileHash -LiteralPath $descriptor.command -Algorithm SHA256).Hash.ToLowerInvariant() -cne $manifest.python_sha256) {
     throw 'runtime_integrity_mismatch'

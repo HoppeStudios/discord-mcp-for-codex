@@ -1,4 +1,4 @@
-"""Synthetic installer, native protocol and adapter-guard tests; never live sends."""
+﻿"""Synthetic installer, native protocol and adapter-guard tests; never live sends."""
 import asyncio
 import contextlib
 import hashlib
@@ -7,14 +7,15 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auto_reply import APP_ID, Store, defaults
-from desktop_adapter import DesktopAdapter, WindowsUI
-from desktop_adapter_test import FakeUI, URL, LABEL
+from desktop_adapter import DesktopAdapter, CANCEL, checkpoint
+from desktop_adapter_test import FakeAPI, URL, LABEL
 
 
 def load(name, file):
@@ -29,8 +30,8 @@ class GuardTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.store = Store(Path(self.temp.name) / 'auto-replies')
-        self.ui = FakeUI()
-        self.adapter = DesktopAdapter(self.ui, self.temp.name, lambda _: contextlib.nullcontext())
+        self.api = FakeAPI()
+        self.adapter = DesktopAdapter(self.api, self.temp.name, lambda _: contextlib.nullcontext())
         self.args = dict(channel_url=URL, composer_label=LABEL, expected_sender='owner.test', content='Hello', request_id='auto-fixture')
         self.state = defaults()
         self.state.update(enabled=True, generation=2, expected_sender='owner.test', selected=[URL])
@@ -44,35 +45,39 @@ class GuardTests(unittest.TestCase):
                 self.adapter.automation_guard(generation, 'auto-fixture', args)
         with self.assertRaisesRegex(RuntimeError, 'automation_guard_required'):
             self.adapter.deliver(**self.args)
-        self.assertEqual(self.ui.writes, 0)
+        self.assertEqual(self.api.sent, 0)
 
-    def test_stop_after_typing_prevents_submit(self):
-        original = self.ui.type_text
+    def test_stop_between_reserve_and_post_prevents_the_send(self):
+        # A stop observed after the reservation was written must still block the POST.
+        original = self.adapter.high_water
+
         def stop(*args):
-            original(*args)
+            value = original(*args)
             self.state['enabled'] = False
             self.store.save(self.state)
-        self.ui.type_text = stop
+            return value
+
+        self.adapter.high_water = stop
         with self.assertRaisesRegex(RuntimeError, 'automation_stopped'):
             self.adapter.deliver(**self.args, automation_generation=2)
-        self.assertEqual(self.ui.sent, 0)
-        self.assertEqual(self.ui.draft, 'Hello')
+        self.assertEqual(self.api.sent, 0)
 
-    def test_native_checkpoint_rechecks_stop_callback(self):
-        # Invoke the method without creating a real Windows UI instance.
-        WindowsUI.input_checkpoint(None, {'_automation_check': lambda: self.adapter.automation_guard(2, 'auto-fixture', self.args)})
-        self.state['enabled'] = False
-        self.store.save(self.state)
-        with self.assertRaisesRegex(RuntimeError, 'automation_stopped'):
-            WindowsUI.input_checkpoint(None, {'_automation_check': lambda: self.adapter.automation_guard(2, 'auto-fixture', self.args)})
+    def test_cancelled_operation_stops_the_next_mutation(self):
+        event = threading.Event()
+        event.set()
+        token = CANCEL.set(event)
+        try:
+            with self.assertRaisesRegex(RuntimeError, 'operation_cancelled'):
+                checkpoint()
+        finally:
+            CANCEL.reset(token)
+        self.assertEqual(self.api.sent, 0)
 
-    def test_discovery_dm_default_server_opt_in(self):
-        server = 'https://discord.com/channels/234567890123456789/345678901234567890'
-        self.ui.snapshot = lambda: dict(sender={'username': 'owner.test'}, channel_url=URL, links=[
-            dict(url=URL, name='Fixture DM', control='dm'), dict(url=server, name='Fixture channel', control='channel')])
-        self.assertEqual(len(self.adapter.list_conversations()['conversations']), 1)
-        self.assertEqual(len(self.adapter.list_conversations(True)['conversations']), 2)
-        self.assertEqual(len(self.adapter.find_conversations('Fixture')['matches']), 1)
+    def test_discovery_lists_direct_messages_only(self):
+        self.assertEqual(len(self.adapter.list_conversations()['conversations']), 2)
+        self.assertEqual(len(self.adapter.find_conversations('Recipient')['matches']), 1)
+        with self.assertRaises(ValueError):
+            self.adapter.list_conversations(True)
 
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):

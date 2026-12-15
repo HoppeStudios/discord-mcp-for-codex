@@ -15,8 +15,8 @@ import tempfile
 import types
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.35'
-DEPENDENCIES = ('mcp', 'uiautomation', 'comtypes', 'pywin32')
+VERSION = '0.2.36'
+DEPENDENCIES = ('mcp',)
 
 
 def digest(path):
@@ -82,7 +82,7 @@ def verify_payload(launcher, runtime):
     launcher = safe_path(str(launcher))
     root = launcher.parent
     manifest = json.loads((root / 'manifest.json').read_text('utf-8'))
-    if manifest.get('transport') != 'desktop-uia' or not isinstance(manifest.get('files'), dict):
+    if manifest.get('transport') != 'discord-rest' or not isinstance(manifest.get('files'), dict):
         raise ValueError('reviewed_payload_required')
     if manifest.get('python_sha256') != digest(runtime):
         raise ValueError('runtime_integrity_mismatch')

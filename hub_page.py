@@ -108,7 +108,7 @@ def _conversation_popup(snapshot, conversations):
     children = [
         {"type": "toggle", "id": "include_servers", "label": "Include server channels"},
         _text("Server chats are recent-only: at most 15, in Discord's own sidebar order. "
-              "Discovery reads only currently UIA-exposed links, not your whole history."),
+              "Discovery reads only direct-message conversations, not your whole history."),
         _button("Refresh conversations", "refresh"),
         {"type": "field", "id": "conversation_search", "label": "Search name, username or nickname",
          "secret": False, "help": "Type and press Filter; the list below narrows immediately."},
@@ -147,7 +147,7 @@ def render(snapshot, page_id="settings"):
                           "settings page to opt in to automatic sending. Save settings before "
                           "running actions."),
                     _text("There is no catchup: old messages are not replayed. Discovery is bounded "
-                          "to currently UIA-exposed links, not your complete Discord history. "
+                          "to direct-message conversations, not your complete Discord history. "
                           "At most 80 conversations are offered, DMs first, and at most 15 recent "
                           "server chats when server discovery is on."),
                 ]),

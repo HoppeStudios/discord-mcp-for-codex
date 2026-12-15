@@ -5,26 +5,29 @@
 [Donate](https://ko-fi.com/hoppestudios)
 
 A local stdio MCP integration with two explicit senders. **Personal messages use
-Windows UI Automation against the installed Discord desktop app by default.**
-Bot API tools are used only when explicitly selected. No personal token, private
-account store, account API, CDP or injected JavaScript is used. No telemetry or
-startup updater is installed. Scheduling is opt-in only: a separate explicit job
-is bounded to six hourly slots and uses the same registered personal MCP.
+the Discord REST API against the running desktop client's own session by default.**
+Bot API tools are used only when explicitly selected. The client UI is never
+driven, focused or switched: no UI automation, no clipboard, no injected
+JavaScript and no tab change. No telemetry or startup updater is installed.
+Scheduling is opt-in only: a separate explicit job is bounded to six hourly slots
+and uses the same registered personal MCP.
 
 This HoppeStudios fork starts from
 [sashakang/discord-mcp-for-codex](https://github.com/sashakang/discord-mcp-for-codex)
 at `b826bfd133cda45aab067090ca1a0ee92117f7aa`.
 The exact original commit is recorded by Git history. The original MIT license
 and Sasha Kang's copyright notice are retained in [LICENSE](LICENSE).
-
 ## Identity and access
 
-The personal adapter reads the visible account panel and checks the expected
-username before every submission. UIA verifies the recipient and exact composer;
-native Unicode keyboard events update the app's editor. It waits for inactivity,
-briefly focuses the verified editor and restores the previous window unless the
-user switched away. No clipboard or mouse input is used. Missing login requires
-manual sign-in. Existing drafts and active calls must be preserved.
+The personal adapter captures the desktop client's own `Authorization` token once
+through the client's remote-debugging endpoint, verifies it with a `/users/@me`
+call and caches it under the data directory. Every later call is a plain HTTPS
+request to `https://discord.com/api/v9`; the expected username is re-checked
+before every submission. Recipient and content are validated against the API
+route, not against on-screen controls. The client is never focused, raised,
+minimized or navigated, so the conversation the user has open never changes.
+Missing or expired login requires manual sign-in; capture then fails loudly
+instead of falling back to the UI.
 
 The bot has its own name, permissions and DM conversations. It cannot read your
 personal account DM history or send as you. Never use a personal account token.
@@ -33,22 +36,22 @@ and [prohibits self bots](https://support.discord.com/hc/en-us/articles/11500219
 
 ## Personal desktop adapter
 
-**Acceptance status:** local safety/stdio tests, live account/history reads,
-exact native editor readback, and separately authorized button/Enter submissions
-were exercised through the registered MCP. Matching messages were observed in
-the desktop UI; this is not API or server-persistence verification.
+**Acceptance status:** local safety/stdio tests, live account and history reads,
+and separately authorized submissions were exercised through the registered MCP.
+A send is one `POST /channels/{id}/messages`; its receipt is verified by a fresh
+`GET` of the same message ID, so verification is API-level, not UI-level.
 
-The adapter restores a minimized window through UIA before activating its verified
-process and editor. It holds focus through submission/readback and restores the
-previous foreground/minimized state unless the user switched away. It never uses
-input-thread attachment, synthetic activation shortcuts or transport fallback.
-Failed focus or exact draft readback stops submission without automatic retry.
+The adapter holds one OS-level lock per data directory, keeps a durable receipt
+before the POST and never retries a mutating request automatically. There is no
+UI fallback: if the token cannot be captured or verified, the operation stops
+with `token_capture_timeout` or `token_unverified`.
 
-Use a reviewed Python environment providing `mcp`, `uiautomation`, `comtypes` and
-`pywin32`. The installer downloads nothing. For an existing reviewed personal MCP
-registration, run `python scripts/install-desktop.py --help`, then supply a new
-empty `--install-dir`, `--previous-launcher`, the unchanged `--data-dir` and the
-existing `--pi-config`, `--codex-config`, and/or `--server-descriptor`.
+Use a reviewed Python environment providing `mcp` only; `discord_api.py` uses the
+standard library. The installer downloads nothing. For an existing reviewed
+personal MCP registration, run `python scripts/install-desktop.py --help`, then
+supply a new empty `--install-dir`, `--previous-launcher`, the unchanged
+`--data-dir` and the existing `--pi-config`, `--codex-config`, and/or
+`--server-descriptor`.
 The launcher verifies payload/runtime hashes and exact dependency versions.
 Never overwrite an active payload. Retire an old installation only after no
 process or registration needs it; receipts remain in their original directory.
@@ -56,10 +59,10 @@ process or registration needs it; receipts remain in their original directory.
 Read [the desktop workflow](integration/desktop-workflow.md) before live use.
 Tools expose identity, recent DMs, current inspection/history, preparation,
 sending and receipt verification. Content is limited to 1800 UTF-16 units without
-automatic splitting. Existing drafts, mismatched identities/routes and uncertain
-receipts stop the operation. Send supports an accessible button or guarded Enter.
-A durable receipt precedes submission; one exact new UI message is only
-`observed_in_desktop_ui`, not proof of server persistence or read status.
+automatic splitting. Mismatched identities/routes and uncertain receipts stop the
+operation. A durable receipt precedes submission; a verified receipt means the
+message was read back from the API, not that it was read by a person.
+A verified receipt is API readback, not proof that a person read the message.
 
 Validate locally with `python -m unittest discover -s scripts -p '*_test.py'` and
 `python scripts/desktop-smoke.py --launcher <installed-launcher>`. Add
@@ -70,9 +73,8 @@ mode sends a message. Live sending requires separate user authorization.
 draft; draft text is omitted by default. `resume_exact_draft=True` is only for
 an inspected agent-owned failed draft whose exact content matches the original
 non-submitted receipt. Pending/unknown receipts can never use it to resubmit.
-Inline emoji accessibility is reconstructed only for an exact observed structure
-with matching image labels; currently `:smile:` maps to its Unicode character.
-Unsupported transformations fail exact readback rather than relaxing comparison.
+Message content is forwarded verbatim; Discord's own markdown is preserved and no
+accessibility reconstruction or emoji rewriting is applied.
 
 ### Native Hoppe Hub page (desktop payload 0.2.10)
 
@@ -82,10 +84,11 @@ the existing central personal MCP descriptor and preserves an existing Hub entry
 Installation/registration never starts a worker, selects channels or sends messages.
 See [the integration guide](integration/hoppe-hub.md).
 
-**Current limitation:** UIA exposes author display names, not verified profile
-usernames. Own-style learning and automatic sending remain blocked, even after
-selecting conversations. Display-name matching, tokens, account APIs and transport
-fallback are not used to bypass this. The worker send path has synthetic tests only.
+**Current limitation:** the transport lists direct-message conversations only; a
+guild route raises instead of being guessed. Own-style learning and automatic
+sending stay blocked until conversations are selected. A UI fallback is never
+used to bypass a guard. The worker send path has synthetic tests plus the
+authorized live send above.
 
 ### Optional six-hour job
 

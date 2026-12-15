@@ -13,7 +13,7 @@ try {
     $root = Split-Path -Parent $launcher
     $worker = Join-Path $root "desktop-schedule-worker.py"
     $manifest = Get-Content -LiteralPath (Join-Path $root "manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($manifest.transport -ne "desktop-uia") { throw "Wrong manifest" }
+    if ($manifest.transport -ne "discord-rest") { throw "Wrong manifest" }
     foreach ($name in @("desktop-schedule-worker.py", "desktop-schedule-run.ps1", "launch-desktop.py")) {
         $expected = $manifest.files.PSObject.Properties[$name].Value
         if (-not $expected -or (Get-FileHash -LiteralPath (Join-Path $root $name) -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw "Integrity changed" }

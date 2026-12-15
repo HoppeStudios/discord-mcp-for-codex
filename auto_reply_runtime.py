@@ -38,7 +38,7 @@ def file_lock(path, blocking=False):
 def installed_runtime():
     root = Path(__file__).resolve().parent
     manifest = json.loads((root / 'manifest.json').read_text('utf-8'))
-    if manifest.get('transport') != 'desktop-uia':
+    if manifest.get('transport') != 'discord-rest':
         raise ValueError('wrong_runtime_transport')
     required = {'auto_reply.py', 'auto_reply_runtime.py', 'hub_page.py', 'hub-provider.py', 'launch-desktop.py'}
     if not required.issubset(manifest['files']):

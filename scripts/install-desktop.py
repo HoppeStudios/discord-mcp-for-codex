@@ -1,4 +1,4 @@
-"""Install reviewed UIA payload and narrowly migrate existing personal MCP registrations."""
+﻿"""Install reviewed Discord REST payload and narrowly migrate existing personal MCP registrations."""
 import argparse
 import copy
 import hashlib
@@ -72,7 +72,7 @@ def install(args):
     old_manifest = json.loads((old.parent/'manifest.json').read_text('utf-8'))
     if Path(old_manifest['data_dir']).resolve() != data:
         raise RuntimeError('Existing receipts must remain in their original directory.')
-    dependencies = {name:version(name) for name in ('mcp','uiautomation','comtypes','pywin32')}
+    dependencies = {name:version(name) for name in ('mcp',)}
     if dest.exists() and any(dest.iterdir()):
         raise RuntimeError('Use a new empty directory; never overwrite active payloads.')
     changes = []
@@ -92,7 +92,7 @@ def install(args):
     if not changes:
         raise RuntimeError('At least one existing client registration is required.')
     dest.mkdir(parents=True, exist_ok=True)
-    for name, origin in [('desktop_adapter.py',source/'desktop_adapter.py'), ('desktop_input.py',source/'desktop_input.py'),
+    for name, origin in [('desktop_adapter.py',source/'desktop_adapter.py'), ('discord_api.py',source/'discord_api.py'),
                          ('launch-desktop.py',source/'scripts/launch-desktop.py'),
                          ('desktop-schedule-worker.py',source/'scripts/desktop-schedule-worker.py'),
                          ('desktop-schedule-run.ps1',source/'scripts/desktop-schedule-run.ps1'),
@@ -104,8 +104,8 @@ def install(args):
     provenance = source/'hub-build.json'
     if provenance.exists():
         shutil.copyfile(provenance,dest/'hub-build.json')
-    manifest = {'transport':'desktop-uia', 'version':'0.2.10', 'data_dir':str(data),
-                'files':{name:digest(dest/name) for name in ('desktop_adapter.py','desktop_input.py','launch-desktop.py','desktop-schedule-worker.py','desktop-schedule-run.ps1','auto_reply.py','auto_reply_runtime.py','hub_page.py','hub-provider.py','register-hub.py','pi_bridge.py','LICENSE')},
+    manifest = {'transport':'discord-rest', 'version':'0.2.10', 'data_dir':str(data),
+                'files':{name:digest(dest/name) for name in ('desktop_adapter.py','discord_api.py','launch-desktop.py','desktop-schedule-worker.py','desktop-schedule-run.ps1','auto_reply.py','auto_reply_runtime.py','hub_page.py','hub-provider.py','register-hub.py','pi_bridge.py','LICENSE')},
                 'python_sha256':digest(sys.executable), 'dependencies':dependencies}
     (dest/'manifest.json').write_text(json.dumps(manifest,indent=2), 'utf-8')
     for path,before,_ in changes:
@@ -120,7 +120,7 @@ def install(args):
             f.flush()
             os.fsync(f.fileno())
         os.replace(temp,path)
-    print(json.dumps({'status':'installed', 'transport':'Windows UI Automation', 'clients_updated':len(changes),
+    print(json.dumps({'status':'installed', 'transport':'discord-rest', 'clients_updated':len(changes),
                       'old_payload_unchanged':True, 'receipt_directory_preserved':True, 'messages_sent':0}))
 
 

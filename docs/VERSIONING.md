@@ -39,7 +39,7 @@ Do not compare folder names. Compare content:
 ```powershell
 $p = "$env:LOCALAPPDATA\Programs\HoppeHubApps\org.hoppestudios.discord\payloads"
 Get-ChildItem $p -Directory | ForEach-Object {
-  foreach ($f in 'desktop_adapter.py','desktop_input.py','auto_reply.py') {
+  foreach ($f in 'desktop_adapter.py','discord_api.py','auto_reply.py') {
     $fp = Join-Path $_.FullName $f
     if (Test-Path $fp) { "$($_.Name) $f $((Get-FileHash $fp).Hash.Substring(0,8))" }
   }
@@ -51,8 +51,6 @@ between the version that had it and the installed version.
 
 ## Focus rule
 
-Invoking a Discord sidebar link activates the Discord window. Every adapter
-entry point therefore runs inside `DesktopAdapter.session()`, which records the
-foreground window before touching Discord and hands it back afterwards
-(`WindowsUI.release_foreground`). A new read or write path that does not go
-through `session()` steals the user's focus by construction.
+The transport makes no UI calls at all: no window is activated, focused or
+navigated, so the conversation the user has open is never changed. A new path
+that touches the client UI must be justified explicitly, not added as a fallback.

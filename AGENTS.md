@@ -7,8 +7,8 @@ the user asks for review. Keep secrets, receipts, machine paths, browser
 
 Run `npm test` and `npm run smoke:test`. They must remain local and require no
 token. Installing or testing is not authorization for a real Discord message.
-Use only bot authentication for API calls. Personal messages use the desktop
-UIA adapter by default; see integration/desktop-workflow.md. Never extract personal tokens
+Use only bot authentication for API calls. Personal messages use the Discord REST
+adapter by default; see integration/desktop-workflow.md. Never drive the client UI
 or expose account API tools. The bot is only an explicitly chosen sender.
 Preserve stable request IDs,
 unknown delivery stops, recipient verification and mention suppression.
@@ -20,7 +20,7 @@ the replacement and remove superseded installations only after checking process
 and registration dependencies. Do not create rollback copies.
 
 For personal adapter changes also run `python -m unittest discover -s scripts -p '*_test.py'`.
-The desktop adapter uses the pinned Python MCP SDK, UIA/COM and pywin32 runtime.
+The desktop adapter uses the pinned Python MCP SDK only; `discord_api.py` is standard library.
 Verify actual installed payload/runtime/dependency hashes and preserve original
 receipts, sender checks, user drafts and unrelated registrations. Legacy browser
 helper/profile checks apply only to that separately selected transport. Scheduling

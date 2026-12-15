@@ -1,4 +1,4 @@
-"""Integrity checked Windows UI Automation Discord MCP launcher."""
+"""Integrity checked Discord REST transport MCP launcher."""
 import hashlib
 from importlib.metadata import version
 import json
@@ -16,7 +16,7 @@ if hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest() != manifest['py
     raise RuntimeError('The reviewed Python runtime changed; review before use.')
 for name, expected in manifest['dependencies'].items():
     if version(name) != expected:
-        raise RuntimeError('A reviewed UI Automation dependency changed: ' + name)
+        raise RuntimeError('A reviewed transport dependency changed: ' + name)
 os.environ['DISCORD_DESKTOP_DATA_DIR'] = manifest['data_dir']
 # run_path does not reliably add its directory to sys.path in embedded clients.
 sys.path.insert(0, str(root))
