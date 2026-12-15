@@ -1,4 +1,4 @@
-﻿"""App-owned Hub package adapter. Never starts Discord, workers, or MCP servers."""
+"""App-owned Hub package adapter. Never starts Discord, workers, or MCP servers."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -15,7 +15,7 @@ import tempfile
 import types
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.48'
+VERSION = '0.2.49'
 DEPENDENCIES = ('mcp',)
 TRANSPORT = 'discord-rest'
 # A payload being replaced may still carry a transport this adapter previously reviewed.
