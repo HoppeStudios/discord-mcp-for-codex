@@ -48,6 +48,9 @@ def build(source, output):
         dict(path=name, sha256=hashlib.sha256(data).hexdigest()) for name, data in payload.items()])
     payload['hub-package.json'] = (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode('utf-8')
     payload['hub-build.json'] = (json.dumps(provenance(source), sort_keys=True, indent=2) + '\n').encode('utf-8')
+    # The installer reads the working tree, not the archive, so the same provenance
+    # has to sit next to the sources it describes; it is generated and git-ignored.
+    (source / 'hub-build.json').write_bytes(payload['hub-build.json'])
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in sorted(payload.items()):

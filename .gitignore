@@ -10,3 +10,4 @@ manifest.json
 bot_requests/
 __pycache__/
 *.pyc
+hub-build.json
