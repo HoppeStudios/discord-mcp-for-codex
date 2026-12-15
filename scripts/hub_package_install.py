@@ -15,8 +15,11 @@ import tempfile
 import types
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.36'
+VERSION = '0.2.37'
 DEPENDENCIES = ('mcp',)
+TRANSPORT = 'discord-rest'
+# A payload being replaced may still carry a transport this adapter previously reviewed.
+RETIRED_TRANSPORTS = ('desktop-uia',)
 
 
 def digest(path):
@@ -78,19 +81,22 @@ def load_module(name, path):
     return module
 
 
-def verify_payload(launcher, runtime):
+def verify_payload(launcher, runtime, allowed=(TRANSPORT,)):
     launcher = safe_path(str(launcher))
     root = launcher.parent
     manifest = json.loads((root / 'manifest.json').read_text('utf-8'))
-    if manifest.get('transport') != 'discord-rest' or not isinstance(manifest.get('files'), dict):
+    if manifest.get('transport') not in allowed or not isinstance(manifest.get('files'), dict):
         raise ValueError('reviewed_payload_required')
     if manifest.get('python_sha256') != digest(runtime):
         raise ValueError('runtime_integrity_mismatch')
-    if set(manifest.get('dependencies', {})) != set(DEPENDENCIES):
-        raise ValueError('runtime_dependencies_unreviewed')
-    for name in DEPENDENCIES:
-        if manifest['dependencies'][name] != dependency_version(name):
-            raise ValueError('runtime_dependency_mismatch')
+    # Only the transport being installed has its runtime dependencies reviewed; a
+    # retired payload is being replaced, so its old dependency set is not re-reviewed.
+    if manifest.get('transport') == TRANSPORT:
+        if set(manifest.get('dependencies', {})) != set(DEPENDENCIES):
+            raise ValueError('runtime_dependencies_unreviewed')
+        for name in DEPENDENCIES:
+            if manifest['dependencies'][name] != dependency_version(name):
+                raise ValueError('runtime_dependency_mismatch')
     for name, expected in manifest['files'].items():
         if not isinstance(name, str) or PurePosixPath(name).name != name or '\\' in name:
             raise ValueError('payload_manifest_path_invalid')
@@ -189,7 +195,7 @@ def execute(request, source, home=None, local=None):
         if runtime.resolve() != Path(sys.executable).resolve():
             raise ValueError('reviewed_runtime_required')
         old = safe_path(args[-1])
-        old_manifest = verify_payload(old, runtime)
+        old_manifest = verify_payload(old, runtime, (TRANSPORT, *RETIRED_TRANSPORTS))
         destination = safe_path(str(Path(request['install_root']) / 'payloads' / VERSION))
         if destination.exists() and any(destination.iterdir()):
             raise ValueError('destination_not_empty')

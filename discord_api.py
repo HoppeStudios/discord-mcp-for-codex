@@ -24,6 +24,7 @@ USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT
               'discord/1.0.9273 Chrome/152.0.7977.169 Electron/44.12.1 Safari/537.36')
 CHANNEL_ID = re.compile(r'/channels/(?:@me/)?([0-9]+)')
 GUID = re.compile(r'[0-9a-f-]{36}')
+_TOKEN_RE = re.compile(r'^[A-Za-z0-9_.\-]{50,90}$')
 
 
 def cdp_port():
@@ -84,7 +85,12 @@ class _CDPSocket:
 
 
 def capture_token(timeout=25.0, port=None):
-    """Read the client's own Authorization header; verify it and cache the working one."""
+    """Read the client's token silently; verify it and cache the working one.
+
+    The renderer's webpack token module is read first because an idle Discord
+    client makes no authenticated HTTP request, so network capture alone can
+    never succeed. Network capture stays as the fallback.
+    """
     port = port or cdp_port()
     deadline = time.monotonic() + timeout
     candidates = []
@@ -96,6 +102,14 @@ def capture_token(timeout=25.0, port=None):
             time.sleep(1.0)
             continue
         for page in pages:
+            for value in _read_token_inline(page['webSocketDebuggerUrl']):
+                if value not in candidates:
+                    candidates.append(value)
+            if candidates:
+                break
+        if candidates:
+            break
+        for page in pages:
             found = _capture_once(page['webSocketDebuggerUrl'], min(8.0, max(1.0, deadline - time.monotonic())))
             for value in found:
                 if value not in candidates:
@@ -103,11 +117,54 @@ def capture_token(timeout=25.0, port=None):
             if candidates:
                 break
     if not candidates:
-        raise RuntimeError('token_capture_timeout: the Discord client made no authenticated request.')
+        raise RuntimeError('token_capture_timeout: the Discord client exposed no token.')
     for value in candidates:
         if verifies(value):
             return value
-    raise RuntimeError('token_unverified: no captured Authorization header authenticated.')
+    raise RuntimeError('token_unverified: no captured token authenticated.')
+
+
+def _read_token_inline(url):
+    """Silently read the token from every webpack bundle's cached token module."""
+    js = (
+        "(function(){window.__hht=[];"
+        "window.webpackChunkdiscord_app.push([[Math.random()],{},function(req){"
+        "var rec=[];"
+        "try{"
+        "var cache=req.c||{};var ids=Object.keys(cache);"
+        "for(var i=0;i<ids.length;i++){"
+        "var mod=cache[ids[i]];if(!mod)continue;var ex=mod.exports;if(!ex)continue;"
+        "if(typeof ex.getToken==='function'){var v=ex.getToken();if(typeof v==='string')rec.push(v);continue;}"
+        "var ks=Object.keys(ex);"
+        "for(var j=0;j<ks.length;j++){var o=ex[ks[j]];"
+        "if(o&&typeof o==='object'&&typeof o.getToken==='function'){var w=o.getToken();if(typeof w==='string')rec.push(w);}}"
+        "}}catch(e){}"
+        "window.__hht.push(rec);"
+        "}]);"
+        "return JSON.stringify(window.__hht);})()"
+    )
+    try:
+        ws = _CDPSocket(url, timeout=20.0)
+    except Exception:
+        return []
+    try:
+        ws.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate',
+                            'params': {'expression': js, 'returnByValue': True}}))
+        result = json.loads(ws.recv())['result']['result']
+        groups = json.loads(result.get('value') or '[]')
+    except Exception:
+        return []
+    finally:
+        try:
+            ws.sock.close()
+        except Exception:
+            pass
+    found = []
+    for group in groups:
+        for value in group:
+            if isinstance(value, str) and _TOKEN_RE.match(value) and value not in found:
+                found.append(value)
+    return found
 
 
 def _capture_once(url, timeout):

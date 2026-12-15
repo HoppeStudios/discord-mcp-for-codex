@@ -141,6 +141,19 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'runtime_dependency'):
                 adapter.verify_payload(self.old, sys.executable)
 
+    def test_retired_transport_payload_can_still_be_replaced(self):
+        manifest = dict(transport='desktop-uia', data_dir=str(self.data),
+            python_sha256=adapter.digest(sys.executable), files={self.old.name:adapter.digest(self.old)},
+            dependencies={name:'fixture' for name in adapter.DEPENDENCIES})
+        (self.old.parent / 'manifest.json').write_text(json.dumps(manifest))
+        with patch.object(adapter, 'dependency_version', return_value='fixture'):
+            legacy = (adapter.TRANSPORT, *adapter.RETIRED_TRANSPORTS)
+            self.assertEqual(adapter.verify_payload(self.old, sys.executable, legacy), manifest)
+            with self.assertRaisesRegex(ValueError, 'reviewed_payload_required'):
+                adapter.verify_payload(self.old, sys.executable)
+            with self.assertRaisesRegex(ValueError, 'reviewed_payload_required'):
+                adapter.verify_payload(self.old, sys.executable, (adapter.TRANSPORT,))
+
     def test_real_installer_preserves_settings_and_receipts(self):
         manifest = dict(transport='discord-rest', data_dir=str(self.data),
             python_sha256=adapter.digest(sys.executable), files={self.old.name:adapter.digest(self.old)},
