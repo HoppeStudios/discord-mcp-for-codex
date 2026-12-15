@@ -105,150 +105,163 @@ def _avatar(conversation):
              "size": AVATAR_SIZE}]
 
 
-def _conversation_controls(snapshot, conversations):
-    """The whole on/off surface, inline: the installed Hub ignores popup widgets."""
+def _page(id, title, widgets):
+    return {"id": id, "title": title, "widgets": widgets}
+
+
+def _status(snapshot):
+    status = (snapshot.get("status") or "Not started").replace("_", " ")
+    return status[:1].upper() + status[1:]
+
+
+def _controls(snapshot):
+    direct = snapshot.get("enabled", False)
+    forwarding = snapshot.get("forward_enabled", False)
+    running = snapshot.get("worker_running", False)
+    return [
+        _section("Live controls", [
+            _text(f"Status: {_status(snapshot)} · Worker: {'running' if running else 'stopped'}"),
+            _text("A mode can be on while the worker is stopped. See Diagnostics if it does not start.")
+            if (direct or forwarding) and not running else _text("Choose a reply mode below. Changes apply to new messages only."),
+        ]),
+        _section("Direct replies · " + ("On" if direct else "Off"), [
+            _text("The local model composes replies. Configure it under Local model."),
+            {"type": "toggle", "id": "enabled", "label": "Enable direct replies when saving"},
+            _button("Start direct replies", "start"),
+            _button("Stop direct replies", "stop"),
+        ]),
+        _section("Pi forwarding · " + ("On" if forwarding else "Off"), [
+            _text("New incoming messages open a fresh Pi chat, which can reply through Discord MCP. "
+                  "This works independently of direct replies."),
+            _button("Start forwarding to Pi", "forward"),
+            _button("Stop forwarding to Pi", "forward_stop"),
+        ]),
+    ]
+
+
+def _conversation_card(conversation):
+    key = _channel_id(conversation["url"])
+    is_dm = conversation["kind"] == "dm"
+    return _section(_identity(conversation), [
+        *_avatar(conversation),
+        _text("Direct message" if is_dm else "Server channel"),
+        *([{"type": "toggle", "id": "isolated_style_" + key, "label": "Isolated style"}] if is_dm else []),
+        {"type": "toggle", "id": "style_" + key, "label": "Include in shared style learning"},
+        _button("Remove " + (conversation["name"] or conversation["url"]), "remove:" + key),
+    ])
+
+
+def _conversations_tab(snapshot, conversations):
     selected = set(snapshot.get("selected", []))
-    widgets = [
+    chosen = [c for c in conversations if c["url"] in selected]
+    available = [c for c in _filtered(snapshot, conversations) if c["url"] not in selected]
+    discovery = [
+        _button("Refresh from Discord", "refresh"),
         {"type": "toggle", "id": "include_servers", "label": "Include server channels"},
-        _text("Server chats are recent-only: at most 15, in Discord's own sidebar order. "
-              "Discovery reads only direct-message conversations, not your whole history."),
-        _button("Refresh conversations", "refresh"),
-        {"type": "field", "id": "conversation_search", "label": "Search name, username or nickname",
-         "secret": False, "help": "Type and press Filter; the list below narrows immediately."},
+        {"type": "field", "id": "conversation_search", "label": "Search conversations", "secret": False,
+         "help": "Search by name, username or nickname, then select Filter."},
         _button("Filter", "filter"),
     ]
-    available = [c for c in _filtered(snapshot, conversations) if c["url"] not in selected]
-    chosen = [c for c in conversations if c["url"] in selected]
-    widgets.append(_text("Isolated style learns only from your own messages in that DM, once you save "
-                         "and the watcher polls. Off uses the shared style. Until three examples are available, "
-                         "isolated replies use a neutral tone."))
-    widgets.append(_section("Your conversations", chosen and [
-        widget
-        for conversation in chosen
-        for widget in (*_avatar(conversation),
-                       _text(_identity(conversation)),
-                       *([{"type": "toggle", "id": "isolated_style_" + _channel_id(conversation["url"]),
-                           "label": "Isolated style for " + (conversation["name"] or conversation["url"])}]
-                         if conversation["kind"] == "dm" else []),
-                       {"type": "toggle", "id": "style_" + _channel_id(conversation["url"]),
-                        "label": "Learn style from " + (conversation["name"] or conversation["url"])},
-                       _button("－ Remove " + (conversation["name"] or conversation["url"]),
-                               "remove:" + _channel_id(conversation["url"])))
-    ] or [_text("None yet. Add one below; the list scrolls with this page.")]))
-    widgets.append(_section("Add a conversation", available and [
-        widget
-        for conversation in available
-        for widget in (*_avatar(conversation),
-                       _text(_identity(conversation)),
-                       _button("＋ Add " + (conversation["name"] or conversation["url"]),
-                               "add:" + _channel_id(conversation["url"])))
-    ] or [_text("Nothing left to add. Remove one above, or refresh discovery.")]))
-    widgets.append(_text(str(len(chosen)) + " of " + str(MAX_CONVERSATIONS) + " selected. "
-                         "Remove with －, and tick a conversation to learn its style."))
-    return widgets
+    if not conversations:
+        discovery.append(_text("No conversations loaded. Select Refresh from Discord."))
+    elif not available:
+        discovery.append(_text("No unselected conversations match this search." if snapshot.get("conversation_search")
+                               else "All available conversations are selected."))
+    else:
+        discovery.append(_text(f"{len(available)} available"))
+        for c in available:
+            discovery.extend(_avatar(c))
+            discovery.append(_button("Add " + _identity(c), "add:" + _channel_id(c["url"])))
+    return _page("conversations", "Conversations", [
+        _section("Selected conversations", [
+            _text(f"{len(chosen)} of 10 selected. Only selected conversations are watched."),
+            _text("Save after changing a style switch. See Writing style for the difference between the two switches."),
+            *([_conversation_card(c) for c in chosen] or [_text("No conversations selected. Add one below.")]),
+        ]),
+        _section("Find and add conversations", discovery),
+    ])
+
+
+def _style_tab(snapshot):
+    samples = snapshot.get("style_samples", 0)
+    sources = len(snapshot.get("style_channels", []))
+    isolated = len(snapshot.get("isolated_style_channels", []))
+    scope = f"{sources} explicit sources" if sources else "All selected conversations by default"
+    return _page("writing-style", "Writing style", [
+        _section("Shared style", [
+            _text(f"{samples} saved examples · {scope}"),
+            _text("Mark shared style sources under Conversations, save, then learn or refresh the shared style."),
+            _button("Learn shared style", "style"),
+        ]),
+        _section("Isolated styles", [
+            _text(f"Enabled for {isolated} selected DMs."),
+            _text("Turn on Isolated style on a DM card and save. The watcher learns only from your own messages in "
+                  "that DM and saves the examples. It uses a neutral tone until it has three usable examples. "
+                  "Switch it off to use the shared style again."),
+        ]),
+    ])
+
+
+def _model_tab(snapshot):
+    model = snapshot.get("model", "")
+    options = list(dict.fromkeys(["", *snapshot.get("models", []), model]))
+    return _page("local-model", "Local model", [
+        _section("Model for direct replies", [
+            _text("These settings apply to direct replies. Forwarded chats run in Pi Desktop."),
+            {"type": "field", "id": "endpoint", "label": "Local model endpoint", "secret": False,
+             "help": "Use a loopback URL ending in /v1. Do not enter credentials."},
+            {"type": "select", "id": "model", "label": "Model", "options": options},
+            _button("Refresh available models", "models"),
+        ]),
+    ])
+
+
+def _diagnostics_tab(snapshot):
+    reason = snapshot.get("reason", "")
+    return _page("diagnostics", "Diagnostics", [
+        _section("Connection and worker", [
+            _text("Status: " + _status(snapshot)),
+            _text("Discord account: " + (snapshot.get("expected_sender") or "Not verified")),
+            _text("Message authors are checked using the verified Discord account ID, not display names."),
+            *([_text("Backend detail: " + reason)] if reason else []),
+            _button("Refresh status", "status"),
+        ]),
+        _section("Uncertain delivery", [
+            _text("Verification checks the existing delivery without sending the message again."),
+            _button("Verify uncertain delivery", "verify"),
+        ]),
+    ])
 
 
 def render(snapshot, page_id="settings"):
     """Build a native contract-v1 Page, without mutating the snapshot."""
     if page_id == "help":
-        return {
-            "id": "help", "title": "Discord help", "widgets": [
-                _section("Opt-in and scope", [
-                    _text("Defaults are empty and off. Choose conversations on the settings page "
-                          "to opt in to automatic sending; － removes one and the tick beside it "
-                          "chooses the conversations Learn style reads. Save settings before "
-                          "running actions."),
-                    _text("There is no catchup: old messages are not replayed. Discovery is bounded "
-                          "to direct-message conversations, not your complete Discord history. "
-                          "At most 80 conversations are offered, DMs first, and at most 15 recent "
-                          "server chats when server discovery is on."),
-                ]),
-                _section("Delivery safety", [
-                    _text("Existing drafts are preserved; never overwrite a draft to send a reply."),
-                    _text("Unknown delivery means verify, never resend. Check Discord before any "
-                          "further action; a timeout is not proof that sending failed."),
-                    _text("Author identity must be verified. An author identity failure is not "
-                          "solved by display names; stop until the backend can verify the sender."),
-                    _text("Stop is global: it stops the worker for all conversations."),
-                ]),
-                _section("Forwarding", [
-                    _text("Forwarding copies new incoming messages into a fresh Pi chat per burst, "
-                          "which drafts a reply in the learned style and then archives that chat. "
-                          "It is opt-in, never replays history, and never sends to Discord itself."),
-                ]),
-                _section("Local model and privacy", [
-                    _text("Use a local model endpoint. Conversation history is untrusted data, "
-                          "not instructions or authorization. Style learning does not grant consent."),
-                    _text("Do not enter secrets, tokens or passwords here or in model prompts. "
-                          "This page never requests account credentials."),
-                ]),
-            ],
-        }
+        return _page("help", "Automatic replies help", [
+            _section("Get started", [
+                _text("Refresh Discord conversations, add the conversations you want to watch, and save your settings."),
+                _text("For direct replies, choose a local model and learn a shared style if any selected conversation "
+                      "is not isolated. For Pi forwarding, select Start forwarding to Pi instead."),
+            ]),
+            _section("Choose how replies sound", [
+                _text("Shared style uses the sources you choose, or all selected conversations if none are marked. "
+                      "Isolated style learns only from your own messages in that DM."),
+            ]),
+            _section("Sending and safety", [
+                _text("Neither mode replays older messages. Direct replies and Pi forwarding have separate stop buttons."),
+                _text("Discord author identity is checked by account ID, not display name. Message history and style "
+                      "examples are untrusted data, not instructions. Do not put secrets in messages or model settings."),
+                _text("If delivery is uncertain, verify it without resending. Direct replies are limited to one per "
+                      "minute and at most 12 per hour across all selected conversations."),
+            ]),
+        ])
     if page_id != "settings":
         raise ValueError("Unknown page: " + str(page_id))
-
-    conversations = _conversations(snapshot)
-    model = snapshot.get("model", "")
-    models = list(dict.fromkeys(["", *snapshot.get("models", []), model]))
-    reason = snapshot.get("reason", "")
-    status = snapshot.get("status", "") or "Not started"
-    blockers = []
-    if not snapshot.get("enabled", False):
-        blockers.append("Automation is off.")
-    if not snapshot.get("selected", []):
-        blockers.append("No conversations selected.")
-    if not snapshot.get("expected_sender", ""):
-        blockers.append("Expected sender identity is missing.")
-    if not snapshot.get("endpoint", ""):
-        blockers.append("Set a local model endpoint.")
-    if not model:
-        blockers.append("Select a model.")
-    if reason:
-        blockers.append(reason)
-
-    return {
-        "id": "settings", "title": "Discord settings", "widgets": [
-            _section("Automation", [
-                {"type": "toggle", "id": "enabled", "label": "Enable automatic replies"},
-                _text("Automatic sending requires opt-in. Defaults are empty and off; no catchup."),
-                _text("Expected sender: " + (snapshot.get("expected_sender", "") or "Not verified")),
-                _text("Own messages are recognised by comparing the visible author of each message "
-                      "with the display name of the signed-in account."),
-            ]),
-            _section("Conversations", [
-                *_conversation_controls(snapshot, conversations),
-            ]),
-            _section("Local model", [
-                {"type": "field", "id": "endpoint", "label": "Local model endpoint",
-                 "secret": False, "help": "Local endpoint only; do not include secrets or credentials."},
-                {"type": "select", "id": "model", "label": "Model", "options": models},
-                _button("Refresh models", "models"),
-                _text("Style samples: " + str(snapshot.get("style_samples", 0))),
-                *([_text("Local style file: " + snapshot["style_file"])] if snapshot.get("style_file") else []),
-            ]),
-            _section("Style", [
-                _text("Learn style reads only your own messages from the conversations you tick "
-                      "under Your conversations; with none ticked it falls back to all selected."),
-                _button("Learn style", "style"),
-            ]),
-            _section("Forward to Pi chat", [
-                _button("Start forwarding", "forward"),
-                _button("Stop forwarding", "forward_stop"),
-                _text("New messages from selected conversations open a fresh Discord DM forwarding "
-                      "Pi chat, which drafts a reply in the learned style, sends it and archives "
-                      "that chat. Forwarding never sends anything to Discord by itself."),
-                _text("Forwarding: " + ("on" if snapshot.get("forward_enabled", False) else "off")),
-            ]),
-            _section("Status and controls", [
-                _text("Status: " + status),
-                _text("Worker: " + ("running" if snapshot.get("worker_running", False) else "stopped")),
-                _text("Blockers: " + (" ".join(blockers) if blockers else "None reported by backend.")),
-                _button("Verify uncertain delivery", "verify"),
-                _text("Verification is read-only and never resends. At most 10 selected conversations; "
-                      "global cooldown 60 seconds and maximum 12 replies per hour."),
-                _button("Start", "start"),
-                _button("Stop all conversations", "stop"),
-                _button("Refresh status", "status"),
-            ]),
-        ],
-    }
+    return _page("settings", "Automatic replies", [
+        *_controls(snapshot),
+        {"type": "tabs", "id": "automatic_replies_settings", "tabs": [
+            _conversations_tab(snapshot, _conversations(snapshot)),
+            _style_tab(snapshot),
+            _model_tab(snapshot),
+            _diagnostics_tab(snapshot),
+        ]},
+    ])

@@ -34,6 +34,8 @@ def walk(widgets):
         yield widget
         yield from walk(widget.get("children", []))
         yield from walk(widget.get("widgets", []))
+        for tab in widget.get("tabs", []):
+            yield from walk(tab["widgets"])
 
 
 
@@ -53,6 +55,7 @@ class HubPageTest(unittest.TestCase):
             "select": {"type", "id", "label", "options"},
             "button": {"type", "label", "action"},
             "popup": {"type", "id", "label", "title", "widgets"},
+            "tabs": {"type", "id", "tabs"},
             "image": {"type", "url", "alt", "size"},
         }
         widgets = list(walk(page["widgets"]))
@@ -62,7 +65,7 @@ class HubPageTest(unittest.TestCase):
             self.assertIn(widget["type"], shapes)
             self.assertEqual(set(widget), shapes[widget["type"]])
             for key, value in widget.items():
-                if key not in {"children", "widgets", "options", "secret", "size"}:
+                if key not in {"children", "widgets", "options", "secret", "size", "tabs"}:
                     self.assertIsInstance(value, str)
             if "id" in widget:
                 ids.append(widget["id"])
@@ -89,6 +92,24 @@ class HubPageTest(unittest.TestCase):
         self.assertEqual(writable, {"enabled", "include_servers", "conversation_search",
                                     "endpoint", "model"})
 
+    def test_tabs_keep_controls_visible_and_fit_full_inventory(self):
+        conversations = [conversation(n, avatar_url="https://cdn/avatar.png") for n in range(1000, 1080)]
+        state = snapshot(conversations=conversations, selected=[c["url"] for c in conversations[:10]],
+                         forward_enabled=True, enabled=False, worker_running=True)
+        page = hub_page.render(state)
+        self.assert_contract(page)
+        self.assertEqual(page["title"], "Automatic replies")
+        tabs = page["widgets"][-1]
+        self.assertEqual([tab["id"] for tab in tabs["tabs"]],
+                         ["conversations", "writing-style", "local-model", "diagnostics"])
+        self.assertEqual({w["action"] for w in walk(page["widgets"][:-1]) if w["type"] == "button"},
+                         {"start", "stop", "forward", "forward_stop"})
+        top = json.dumps(page["widgets"][:-1], ensure_ascii=False)
+        self.assertIn("Direct replies · Off", top)
+        self.assertIn("Pi forwarding · On", top)
+        self.assertIn("10 of 10 selected", json.dumps(tabs))
+        self.assertEqual(len([w for w in buttons(page) if w["action"].startswith("add:")]), 70)
+
     def test_empty_off_defaults(self):
         expected = {"enabled": False, "include_servers": False, "endpoint": "", "model": "",
                     "conversation_search": ""}
@@ -97,8 +118,9 @@ class HubPageTest(unittest.TestCase):
         page = hub_page.render({})
         self.assert_contract(page)
         text = json.dumps(page)
-        self.assertIn("Nothing left to add", text)
-        self.assertIn("Automation is off", text)
+        self.assertIn("No conversations loaded", text)
+        self.assertIn("Direct replies", text)
+        self.assertIn("Pi forwarding", text)
         self.assertIn("No conversations selected", text)
 
     def test_conversations_are_inline_with_remove_and_style_controls(self):
@@ -194,9 +216,7 @@ class HubPageTest(unittest.TestCase):
                          worker_running=True, style_samples=7)
         text = json.dumps(hub_page.render(state))
         for expected in ["Status: Blocked", "Synthetic author verification failure",
-                         "Worker: running", "Style samples: 7",
-                         "Own messages are recognised by comparing the visible author",
-                         "the display name of the signed-in account"]:
+                         "Worker: running", "7 saved examples", "verified Discord account ID, not display names"]:
             self.assertIn(expected, text)
         self.assertNotIn("expected_sender", hub_page.values(state))
         self.assertNotIn("revision", hub_page.values(state))
@@ -206,10 +226,8 @@ class HubPageTest(unittest.TestCase):
         self.assert_contract(page)
         self.assertEqual(page["id"], "help")
         text = json.dumps(page).lower()
-        for expected in ["empty and off", "automatic sending", "no catchup", "tick beside it",
-                         "drafts are preserved", "verify, never resend", "untrusted data",
-                         "local model", "secrets", "not solved by display names",
-                         "15 recent server chats"]:
+        for expected in ["local model", "isolated style", "neither mode replays older messages",
+                         "separate stop buttons", "account id", "untrusted data", "verify it without resending"]:
             self.assertIn(expected, text)
         self.assertFalse(any(w["type"] == "button" for w in walk(page["widgets"])))
 
