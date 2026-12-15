@@ -1,4 +1,4 @@
-﻿"""Build the reviewed, deterministic Windows Hub package without private configuration."""
+"""Build the reviewed, deterministic Windows Hub package without private configuration."""
 import argparse
 import hashlib
 import json
@@ -6,7 +6,7 @@ from pathlib import Path
 import zipfile
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.48'
+VERSION = '0.2.49'
 FILES = (
     'Install-HubPackage.ps1', 'LICENSE', 'desktop_adapter.py', 'discord_api.py',
     'auto_reply.py', 'auto_reply_runtime.py', 'hub_page.py', 'pi_bridge.py',
