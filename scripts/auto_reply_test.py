@@ -41,6 +41,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.draft = False
         self.delivery = dict(status='observed_in_desktop_ui', message_id='234567890123456789')
         self.launches = 0
+        import pi_bridge
+        pi_bridge._PROVIDER_CACHE.clear()  # Each test resolves its own provider.
         self.service = Service(self.store, self.call, self.launch, lambda *_: {'data': [{'id': 'fixture-model'}]})
     def test_loading_a_state_file_without_forwarding_keys_fills_defaults(self):
         legacy = dict(schema=1, revision=4, enabled=False)
@@ -331,6 +333,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         class FakeBridge:
             def call(self, tool, args):
                 captured.append((tool, args))
+                if tool == 'pi_desktop_invoke':
+                    return {'providers': [{'id': 'provider-1', 'models': [{'id': 'fixture-model'}]}]}
                 return {'sessionId': 'new-chat'} if tool == 'pi_session_create' else {}
 
         async def call(name, args):
@@ -350,11 +354,14 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             api.history += [raw(1, owner_id, 'Own reply'), raw(2, other_id, 'New incoming DM')]
             await tick(self.store, call)
             await tick(self.store, call)
-        self.assertEqual([tool for tool, _ in captured], ['pi_session_create', 'pi_agent_prompt'])
-        self.assertEqual(captured[1][1]['sessionId'], 'new-chat')
-        self.assertIn('New incoming DM', captured[1][1]['content'])
-        self.assertNotIn('Own reply', captured[1][1]['content'])
-        self.assertNotIn('Offline history', captured[1][1]['content'])
+        self.assertEqual([tool for tool, _ in captured],
+                         ['pi_desktop_invoke', 'pi_session_create', 'pi_agent_prompt'])
+        self.assertEqual(captured[1][1]['modelId'], 'fixture-model')
+        self.assertEqual(captured[1][1]['providerId'], 'provider-1')
+        self.assertEqual(captured[2][1]['sessionId'], 'new-chat')
+        self.assertIn('New incoming DM', captured[2][1]['content'])
+        self.assertNotIn('Own reply', captured[2][1]['content'])
+        self.assertNotIn('Offline history', captured[2][1]['content'])
         self.assertEqual(api.sent, 0)
         api.history.append(raw(3, None, 'Unverified author'))
         with self.assertRaisesRegex(ValueError, 'author_identity_unavailable'):
@@ -368,6 +375,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         class FakeBridge:
             def call(self, tool, arguments):
                 sent.append((tool, arguments))
+                if tool == 'pi_desktop_invoke':
+                    return {'providers': [{'id': 'provider-1', 'models': [{'id': 'fixture-model'}]}]}
                 return {'sessionId': 'chat-1'} if tool == 'pi_session_create' else {}
 
         original = pi_bridge.Bridge
@@ -380,11 +389,14 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent, [])  # No history replay on the first tick.
         self.messages.append(message(1))
         await tick(self.store, self.call, self.reply, now=1010)
-        self.assertEqual([tool for tool, _ in sent], ['pi_session_create', 'pi_agent_prompt'])
-        self.assertEqual(sent[1][1]['sessionId'], 'chat-1')  # The freshly created chat.
-        self.assertIn('them: Hello', sent[1][1]['content'])
-        self.assertIn('mcp_discord_personal_send_personal_message', sent[1][1]['content'])
-        content = sent[1][1]['content']
+        self.assertEqual([tool for tool, _ in sent],
+                         ['pi_desktop_invoke', 'pi_session_create', 'pi_agent_prompt'])
+        self.assertEqual(sent[1][1]['modelId'], 'fixture-model')  # Never the legacy default.
+        self.assertEqual(sent[1][1]['providerId'], 'provider-1')
+        self.assertEqual(sent[2][1]['sessionId'], 'chat-1')  # The freshly created chat.
+        self.assertIn('them: Hello', sent[2][1]['content'])
+        self.assertIn('mcp_discord_personal_send_personal_message', sent[2][1]['content'])
+        content = sent[2][1]['content']
         self.assertIn('discord-rest', content)
         self.assertIn('expected_sender=' + json.dumps(state['expected_sender']), content)
         self.assertIn('composer_label="REST"', content)
@@ -398,7 +410,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry['session_id'], 'chat-1')
         self.assertFalse(sent[1][1]['selectView'])
         await tick(self.store, self.call, self.reply, now=1020)
-        self.assertEqual(len(sent), 2)  # Deduplicated by message id.
+        self.assertEqual(len(sent), 3)  # Deduplicated by message id.
         self.assertNotIn('forwarded', await self.service.handle(request(method='read')))
 
     async def test_direct_ready_preserves_style_when_reply_selection_does_not_change_sources(self):
@@ -460,6 +472,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         class FakeBridge:
             def call(self, tool, arguments):
                 sent.append((tool, arguments))
+                if tool == 'pi_desktop_invoke':
+                    return {'providers': [{'id': 'provider-1', 'models': [{'id': 'fixture-model'}]}]}
                 return {'sessionId': 'fresh-chat'} if tool == 'pi_session_create' else {}
 
         original = pi_bridge.Bridge
@@ -471,8 +485,9 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await tick(self.store, self.call, self.reply, now=1000, initialize=True)
         self.messages.extend(message(i, text='Burst %d' % i) for i in range(1, 8))  # A seven-message burst.
         self.assertEqual(await tick(self.store, self.call, self.reply, now=1010), 'watching')
-        self.assertEqual([tool for tool, _ in sent], ['pi_session_create', 'pi_agent_prompt'])
-        content = sent[1][1]['content']
+        self.assertEqual([tool for tool, _ in sent],
+                         ['pi_desktop_invoke', 'pi_session_create', 'pi_agent_prompt'])
+        content = sent[2][1]['content']
         for index in (3, 4, 5, 6, 7):
             self.assertIn('them: Burst %d' % index, content)
         self.assertNotIn('them: Burst 1', content)  # The oldest two are trimmed away.
@@ -501,7 +516,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(live['status'], 'watching')  # The watcher survived the failure.
         self.assertEqual(live['reason'], 'forward_retry_pending')
         self.assertEqual(live['watermarks'][URL], 123456789012345678)  # Stepped back to the message.
-        self.assertEqual(attempts, ['pi_session_create'])
+        # The provider lookup failed too, yet the forward still proceeded.
+        self.assertEqual(attempts, ['pi_desktop_invoke', 'pi_session_create'])
 
     async def test_forward_action_creates_the_dedicated_chat_once(self):
         import pi_bridge
@@ -546,8 +562,9 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await tick(self.store, self.call, self.reply, now=1000, initialize=True)
         self.messages.append(message(1))
         self.assertEqual(await tick(self.store, self.call, self.reply, now=1010), 'watching')
-        self.assertEqual([tool for tool, _ in sent], ['pi_session_create', 'pi_agent_prompt'])
-        self.assertFalse(sent[1][1]['selectView'])
+        self.assertEqual([tool for tool, _ in sent],
+                         ['pi_desktop_invoke', 'pi_session_create', 'pi_agent_prompt'])
+        self.assertFalse(sent[2][1]['selectView'])
         self.assertFalse(any(name == 'send_personal_message' for name, _ in self.calls))
 
     async def test_forward_action_starts_a_watcher_without_auto_replies(self):

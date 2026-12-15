@@ -107,11 +107,45 @@ class Bridge:
             return {'text': text}
 
 
+_PROVIDER_CACHE = {}
+
+
+def provider_for_model(bridge, model):
+    """Resolve the provider that serves a model id at run time; never hard-code it.
+
+    A created chat without an explicit binding is not unpinned: PI-Desktop falls
+    back to the legacy default provider, so the forward chat must name both.
+    """
+    if not model:
+        return ''
+    cached = _PROVIDER_CACHE.get(model)
+    if cached:
+        return cached
+    try:
+        listing = bridge.call('pi_desktop_invoke', {'operation': 'providers/list'})
+    except ValueError:
+        return ''  # An unresolvable provider must not block the forward.
+    if isinstance(listing, dict) and isinstance(listing.get('result'), dict):
+        listing = listing['result']
+    found = ''
+    for provider in (listing or {}).get('providers') or []:
+        if not isinstance(provider, dict):
+            continue
+        ids = [item.get('id') for item in provider.get('models') or [] if isinstance(item, dict)]
+        if not ids and provider.get('defaultModelId'):
+            ids = [provider['defaultModelId']]
+        if model in ids:
+            found = provider.get('id') or ''
+            break
+    _PROVIDER_CACHE[model] = found
+    return found
+
+
 def read_url(path):
     return read_descriptor(path)[0]
 
 
-def ensure_session(bridge, title, model=''):
+def ensure_session(bridge, title, model='', provider=''):
     """Return the dedicated forwarding chat id, reusing an existing one by title."""
     listing = bridge.call('pi_session_list', {'limit': 100})
     for item in listing.get('sessions', []) if isinstance(listing, dict) else []:
@@ -120,6 +154,8 @@ def ensure_session(bridge, title, model=''):
     arguments = {'title': title, 'mode': 'agent'}
     if model:
         arguments['modelId'] = model
+    if provider:
+        arguments['providerId'] = provider
     result = bridge.call('pi_session_create', arguments)
     for key in ('sessionId', 'session_id', 'id'):
         value = result.get(key)

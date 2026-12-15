@@ -280,11 +280,18 @@ def forward_prompt(name, url, messages, style, style_path='', session_id='', exp
 
 
 async def forward_to_pi(store, state, url, messages, dm_style=None):
-    from pi_bridge import Bridge
+    from pi_bridge import Bridge, provider_for_model
     bridge = Bridge()
     style = load_style(store, state) if dm_style is None else dm_style
-    created = await asyncio.to_thread(bridge.call, 'pi_session_create',
-                                      {'title': FORWARD_TITLE, 'mode': 'agent', 'selectView': False})
+    # An unpinned chat inherits PI-Desktop's legacy default provider, not the
+    # configured new-chat model, so name both provider and model explicitly.
+    arguments = {'title': FORWARD_TITLE, 'mode': 'agent', 'selectView': False}
+    if state.get('model'):
+        arguments['modelId'] = state['model']
+        provider = await asyncio.to_thread(provider_for_model, bridge, state['model'])
+        if provider:
+            arguments['providerId'] = provider
+    created = await asyncio.to_thread(bridge.call, 'pi_session_create', arguments)
     name = next((item['name'] for item in state['conversations'] if item['url'] == url), '')
     reference = (state.get('style_file_sha256') or '') if dm_style is None else ''
     style_path = str(store.directory / 'styles' / (reference + '.json')) if reference else ''
@@ -529,9 +536,10 @@ class Service:
     async def forward_start(self, state):
         if not state['selected']:
             raise ValueError('select_conversations_first')
-        from pi_bridge import Bridge, ensure_session
+        from pi_bridge import Bridge, ensure_session, provider_for_model
         session = state['forward_session'] or await asyncio.to_thread(
-            ensure_session, Bridge(), FORWARD_TITLE, state['model'])
+            ensure_session, Bridge(), FORWARD_TITLE, state['model'],
+            provider_for_model(Bridge(), state['model']))
         state.update(forward_enabled=True, forward_session=session, status='starting', reason='')
 
 
