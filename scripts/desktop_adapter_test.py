@@ -40,12 +40,21 @@ class FakeUI:
         self.show_message = True
         self.send_enabled = True
         self.submit_method = None
+        self.foreground_before = None
+        self.released = []
 
     def context(self):
         return contextlib.nullcontext()
 
     def connect(self):
         pass
+
+    def foreground(self):
+        return self.foreground_before
+
+    def release_foreground(self, before):
+        self.released.append(before)
+        return False
 
     def assert_current(self, state):
         if self.url != state['channel_url'] or self.sender != state['sender']['username']:
@@ -278,6 +287,18 @@ class AdapterTests(unittest.TestCase):
             self.adapter.resolve_non_submission(*ARGS,-1)
         self.assertEqual(self.ui.sent,0)
 
+    def test_session_returns_the_foreground_it_took(self):
+        self.ui.foreground_before = 4242
+        with self.adapter.session():
+            pass
+        self.assertEqual(self.ui.released, [4242])
+
+    def test_session_releases_the_foreground_even_when_the_read_fails(self):
+        self.ui.foreground_before = 4242
+        with self.assertRaises(RuntimeError):
+            with self.adapter.session():
+                raise RuntimeError('boom')
+        self.assertEqual(self.ui.released, [4242])
 
 class ParserTests(unittest.TestCase):
     def fixture(self, display=None):
@@ -565,7 +586,6 @@ class WindowActivationTests(unittest.TestCase):
                          [unittest.mock.call(0),unittest.mock.call(2)])
         shell.AppActivate.assert_not_called()
         shell.SendKeys.assert_not_called()
-
 
 if __name__ == '__main__':
     unittest.main()

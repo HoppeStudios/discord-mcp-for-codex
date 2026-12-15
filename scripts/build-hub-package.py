@@ -6,7 +6,7 @@ from pathlib import Path
 import zipfile
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.28'
+VERSION = '0.2.29'
 FILES = (
     'Install-HubPackage.ps1', 'LICENSE', 'desktop_adapter.py', 'desktop_input.py',
     'auto_reply.py', 'auto_reply_runtime.py', 'hub_page.py', 'pi_bridge.py',
@@ -16,6 +16,26 @@ FILES = (
     'integration/hub-package.md',
 )
 
+
+def provenance(source):
+    """Record exactly which commit this payload was built from.
+
+    Payloads used to carry no provenance, so a build from a stale tree could
+    silently ship old code and no receipt could tell you which fix was inside.
+    """
+    import subprocess
+
+    def git(*args):
+        try:
+            done = subprocess.run(['git', '-C', str(source), *args],
+                                  capture_output=True, text=True, timeout=10)
+        except Exception:
+            return ''
+        return done.stdout.strip() if done.returncode == 0 else ''
+
+    return dict(schema=1, version=VERSION, commit=git('rev-parse', 'HEAD'),
+                branch=git('rev-parse', '--abbrev-ref', 'HEAD'),
+                dirty=bool(git('status', '--porcelain')), built_from=str(source))
 
 def build(source, output):
     payload = {}
@@ -27,6 +47,7 @@ def build(source, output):
     manifest = dict(schema=1, id=APP_ID, version=VERSION, files=[
         dict(path=name, sha256=hashlib.sha256(data).hexdigest()) for name, data in payload.items()])
     payload['hub-package.json'] = (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode('utf-8')
+    payload['hub-build.json'] = (json.dumps(provenance(source), sort_keys=True, indent=2) + '\n').encode('utf-8')
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in sorted(payload.items()):

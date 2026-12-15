@@ -212,6 +212,41 @@ class WindowsUI:
             raise RuntimeError('window_state_restore_unavailable: original minimized state could not be restored.')
         pattern.SetWindowVisualState(2)  # UIA WindowVisualState.Minimized
 
+    def foreground(self):
+        """The window the user was looking at before we touched Discord."""
+        import win32gui
+        return win32gui.GetForegroundWindow()
+
+    def release_foreground(self, before):
+        """Hand the foreground back when our own navigation took it.
+
+        Invoking a sidebar link activates the Discord window, so a read-only
+        poll would otherwise leave Discord on top of whatever the user had.
+        Never steals: it only acts while we are the ones holding it.
+        """
+        import win32gui
+        import win32process
+        if not before or before == self.hwnd:
+            return False
+        if not win32gui.IsWindow(before):
+            return False
+        if win32gui.GetForegroundWindow() == before:
+            return True
+        try:
+            ours = win32process.GetWindowThreadProcessId(win32gui.GetForegroundWindow())[0]
+            target = win32process.GetWindowThreadProcessId(before)[0]
+            attached = False
+            if target != ours:
+                attached = bool(win32process.AttachThreadInput(ours, target, True))
+            try:
+                win32gui.BringWindowToTop(before)
+                win32gui.SetForegroundWindow(before)
+            finally:
+                if attached:
+                    win32process.AttachThreadInput(ours, target, False)
+        except Exception:
+            return False
+        return win32gui.GetForegroundWindow() == before
     @contextlib.contextmanager
     def visible_history(self, state):
         """Reveal only for read-only receipt reconciliation; never submit input."""
@@ -350,11 +385,14 @@ class DesktopAdapter:
             checkpoint()
             with self.ui.context():
                 self.ui.connect()
+                before = self.ui.foreground()
                 try:
                     yield
                 finally:
-                    # Never leave Discord parked on a conversation we opened.
+                    # Never leave Discord parked on a conversation we opened,
+                    # and never leave Discord holding the foreground we took.
                     self.restore_conversation()
+                    self.ui.release_foreground(before)
 
     def guard(self, state, url, sender, label=None):
         self.ui.assert_current(state)
