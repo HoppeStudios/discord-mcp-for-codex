@@ -102,10 +102,11 @@ def _avatar(conversation):
              "size": AVATAR_SIZE}]
 
 
-def _conversation_popup(snapshot, conversations):
-    """The whole on/off surface: one popup window with a self-scrolling add/remove list."""
+def _conversation_controls(snapshot, conversations):
+    """The whole on/off surface, inline: the installed Hub ignores popup widgets."""
     selected = set(snapshot.get("selected", []))
-    children = [
+    style = set(snapshot.get("style_channels", []))
+    widgets = [
         {"type": "toggle", "id": "include_servers", "label": "Include server channels"},
         _text("Server chats are recent-only: at most 15, in Discord's own sidebar order. "
               "Discovery reads only direct-message conversations, not your whole history."),
@@ -116,25 +117,27 @@ def _conversation_popup(snapshot, conversations):
     ]
     available = [c for c in _filtered(snapshot, conversations) if c["url"] not in selected]
     chosen = [c for c in conversations if c["url"] in selected]
-    children.append(_section("Add a conversation", available and [
-        widget
-        for conversation in available
-        for widget in (*_avatar(conversation),
-                       _text(_identity(conversation)),
-                       _button("＋ " + (conversation["name"] or conversation["url"]),
-                               "add:" + _channel_id(conversation["url"])))
-    ] or [_text("Nothing left to add. Remove one below, or refresh discovery.")]))
-    children.append(_section("Your conversations", chosen and [
+    widgets.append(_section("Your conversations", chosen and [
         widget
         for conversation in chosen
         for widget in (*_avatar(conversation),
                        _text(_identity(conversation)),
-                       _button("－ " + (conversation["name"] or conversation["url"]),
+                       {"type": "toggle", "id": "style_" + _channel_id(conversation["url"]),
+                        "label": "Learn style from " + (conversation["name"] or conversation["url"])},
+                       _button("－ Remove " + (conversation["name"] or conversation["url"]),
                                "remove:" + _channel_id(conversation["url"])))
-    ] or [_text("None yet. Use ＋ above; it scrolls with this window.")]))
-    children.append(_text(str(len(chosen)) + " of " + str(MAX_CONVERSATIONS) + " selected."))
-    return {"type": "popup", "id": "conversations", "label": "Choose conversations",
-            "title": "Conversations", "widgets": children}
+    ] or [_text("None yet. Add one below; the list scrolls with this page.")]))
+    widgets.append(_section("Add a conversation", available and [
+        widget
+        for conversation in available
+        for widget in (*_avatar(conversation),
+                       _text(_identity(conversation)),
+                       _button("＋ Add " + (conversation["name"] or conversation["url"]),
+                               "add:" + _channel_id(conversation["url"])))
+    ] or [_text("Nothing left to add. Remove one above, or refresh discovery.")]))
+    widgets.append(_text(str(len(chosen)) + " of " + str(MAX_CONVERSATIONS) + " selected. "
+                         "Remove with －, and tick a conversation to learn its style."))
+    return widgets
 
 
 def render(snapshot, page_id="settings"):
@@ -143,8 +146,9 @@ def render(snapshot, page_id="settings"):
         return {
             "id": "help", "title": "Discord help", "widgets": [
                 _section("Opt-in and scope", [
-                    _text("Defaults are empty and off. Choose conversations in the popup on the "
-                          "settings page to opt in to automatic sending. Save settings before "
+                    _text("Defaults are empty and off. Choose conversations on the settings page "
+                          "to opt in to automatic sending; － removes one and the tick beside it "
+                          "chooses the conversations Learn style reads. Save settings before "
                           "running actions."),
                     _text("There is no catchup: old messages are not replayed. Discovery is bounded "
                           "to direct-message conversations, not your complete Discord history. "
@@ -204,9 +208,7 @@ def render(snapshot, page_id="settings"):
                       "with the display name of the signed-in account."),
             ]),
             _section("Conversations", [
-                _conversation_popup(snapshot, conversations),
-                _text(str(len(snapshot.get("selected", []))) + " conversation(s) selected. "
-                      "Open the window to add or remove them."),
+                *_conversation_controls(snapshot, conversations),
             ]),
             _section("Local model", [
                 {"type": "field", "id": "endpoint", "label": "Local model endpoint",
@@ -217,7 +219,8 @@ def render(snapshot, page_id="settings"):
                 *([_text("Local style file: " + snapshot["style_file"])] if snapshot.get("style_file") else []),
             ]),
             _section("Style", [
-                _text("Learn style reads only your own messages from your selected conversations."),
+                _text("Learn style reads only your own messages from the conversations you tick "
+                      "under Your conversations; with none ticked it falls back to all selected."),
                 _button("Learn style", "style"),
             ]),
             _section("Forward to Pi chat", [

@@ -36,8 +36,6 @@ def walk(widgets):
         yield from walk(widget.get("widgets", []))
 
 
-def popups(page):
-    return [w for w in walk(page["widgets"]) if w["type"] == "popup"]
 
 
 def buttons(page):
@@ -103,17 +101,17 @@ class HubPageTest(unittest.TestCase):
         self.assertIn("Automation is off", text)
         self.assertIn("No conversations selected", text)
 
-    def test_conversations_live_in_one_popup_window(self):
+    def test_conversations_are_inline_with_remove_and_style_controls(self):
         first, second = conversation(1001), conversation(1002)
         page = hub_page.render(snapshot(conversations=[first, second],
                                         selected=[first["url"]]))
         self.assert_contract(page)
-        found = popups(page)
-        self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]["id"], "conversations")
-        self.assertEqual(found[0]["label"], "Choose conversations")
-        actions = [w["action"] for w in buttons(found[0])]
-        self.assertEqual(actions, ["refresh", "filter", "add:channel_1002", "remove:channel_1001"])
+        self.assertEqual([w for w in walk(page["widgets"]) if w["type"] == "popup"], [])
+        actions = [w["action"] for w in buttons(page)]
+        self.assertEqual([a for a in actions if a.startswith(("add:", "remove:"))],
+                         ["remove:channel_1001", "add:channel_1002"])
+        toggles = {w["id"] for w in walk(page["widgets"]) if w["type"] == "toggle"}
+        self.assertIn("style_channel_1001", toggles)
 
     def test_add_remove_round_trip_keeps_selection_stable(self):
         first, second = conversation(1001), conversation(1002)
@@ -193,7 +191,7 @@ class HubPageTest(unittest.TestCase):
         self.assert_contract(page)
         self.assertEqual(page["id"], "help")
         text = json.dumps(page).lower()
-        for expected in ["empty and off", "automatic sending", "no catchup", "uia-exposed",
+        for expected in ["empty and off", "automatic sending", "no catchup", "tick beside it",
                          "drafts are preserved", "verify, never resend", "untrusted data",
                          "local model", "secrets", "not solved by display names",
                          "15 recent server chats"]:

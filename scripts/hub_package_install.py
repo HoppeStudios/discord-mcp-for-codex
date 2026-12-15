@@ -15,7 +15,7 @@ import tempfile
 import types
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.37'
+VERSION = '0.2.38'
 DEPENDENCIES = ('mcp',)
 TRANSPORT = 'discord-rest'
 # A payload being replaced may still carry a transport this adapter previously reviewed.
