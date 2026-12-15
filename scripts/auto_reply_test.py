@@ -246,6 +246,14 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[1][1]['sessionId'], 'chat-1')  # The freshly created chat.
         self.assertIn('them: Hello', sent[1][1]['content'])
         self.assertIn('mcp_discord_personal_send_personal_message', sent[1][1]['content'])
+        content = sent[1][1]['content']
+        self.assertIn('discord-rest', content)
+        self.assertIn('expected_sender=' + json.dumps(state['expected_sender']), content)
+        self.assertIn('composer_label="REST"', content)
+        self.assertRegex(content, r'request_id="forward-[a-f0-9]{64}"')
+        self.assertIn('mcp_discord_personal_verify_personal_delivery', content)
+        self.assertNotIn('mcp_discord_personal_prepare_personal_message', content)
+        self.assertNotIn('Notepad', content)
         self.assertIn('pi_session_archive on session chat-1', sent[1][1]['content'])
         self.assertFalse(sent[1][1]['selectView'])
         await tick(self.store, self.call, self.reply, now=1020)
