@@ -97,6 +97,6 @@ def launch_worker():
     parameters = service.Get('Win32_Process').Methods_('Create').InParameters.SpawnInstance_()
     parameters.CommandLine = command
     parameters.CurrentDirectory = str(Path(__file__).resolve().parent)
-    result = service.ExecMethod_('Win32_Process', 'Create', parameters)
+    result = service.ExecMethod('Win32_Process', 'Create', parameters)
     if result.ReturnValue != 0:
         raise ValueError('worker_start_failed')
