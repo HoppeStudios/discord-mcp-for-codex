@@ -199,6 +199,10 @@ def forward_prompt(name, url, messages, style, style_path='', session_id=''):
     lines.append('4. Once delivery is verified, archive this chat with pi_session_archive'
                  + (' on session ' + session_id if session_id else '') + '.')
     lines.append('Never retry a send that is still pending, and never switch the visible chat.')
+    lines.append('If the composer already holds an unsaved draft you are not sending, keep it for the owner:'
+                 ' write its exact text to %LOCALAPPDATA%\\CodexDiscord\\fast_requests\\auto-replies\\drafts\\'
+                 '<your-session-id>.txt and open it in Notepad, then clear the composer before you send.')
+    lines.append('Never discard an unsaved draft silently.')
     return '\n'.join(lines)
 
 
