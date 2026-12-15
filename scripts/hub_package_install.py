@@ -15,7 +15,7 @@ import tempfile
 import types
 
 APP_ID = 'org.hoppestudios.discord'
-VERSION = '0.2.43'
+VERSION = '0.2.44'
 DEPENDENCIES = ('mcp',)
 TRANSPORT = 'discord-rest'
 # A payload being replaced may still carry a transport this adapter previously reviewed.
@@ -200,20 +200,18 @@ def execute(request, source, home=None, local=None):
         if destination.exists() and any(destination.iterdir()):
             raise ValueError('destination_not_empty')
         installer = load_module('discord_desktop_installer', source / 'scripts/install-desktop.py')
-        # Preflight every existing registration BEFORE writing any app state.
-        configs = {}
-        for kind, path, updater in (
-                ('pi_config', home / '.pi/agent/mcp.json', installer.updated_pi),
-                ('codex_config', home / '.codex/config.toml', installer.updated_codex)):
-            if path.exists():
-                before = safe_path(str(path)).read_text('utf-8')
-                parsed = json.loads(before) if kind == 'pi_config' else installer.tomllib.loads(before)
-                servers = parsed.get('mcpServers' if kind == 'pi_config' else 'mcp_servers', {})
-                if 'discord_personal' in servers:
-                    if Path(servers['discord_personal']['command']).resolve() != runtime.resolve():
-                        raise ValueError('client_runtime_mismatch')
-                    updater(before, old, destination / 'launch-desktop.py')
-                    configs[kind] = str(path)
+        # Hub owns the Pi registration. Codex is a separate client: do not read,
+        # validate or rewrite its configuration during automatic Pi updates.
+        pi_config = None
+        path = home / '.pi/agent/mcp.json'
+        if path.exists():
+            before = safe_path(str(path)).read_text('utf-8')
+            server = json.loads(before).get('mcpServers', {}).get('discord_personal')
+            if server is not None:
+                if Path(server['command']).resolve() != runtime.resolve():
+                    raise ValueError('client_runtime_mismatch')
+                installer.updated_pi(before, old, destination / 'launch-desktop.py')
+                pi_config = str(path)
         installer.updated_descriptor(descriptor_before, old, destination / 'launch-desktop.py', runtime)
         if active_payload(old.parent):
             result = receipt(request, 'deferred', old.parent, 'app_active')
@@ -226,7 +224,7 @@ def execute(request, source, home=None, local=None):
         # A partial/crashed migration remains uncertain; never silently rerun it.
         installer.install(types.SimpleNamespace(
             install_dir=str(destination), previous_launcher=str(old), data_dir=old_manifest['data_dir'],
-            pi_config=configs.get('pi_config'), codex_config=configs.get('codex_config'),
+            pi_config=pi_config, codex_config=None,
             server_descriptor=str(descriptor_path), descriptor_previous_launcher=None))
         new_launcher = destination / 'launch-desktop.py'
         verify_payload(new_launcher, runtime)

@@ -166,6 +166,10 @@ class PackageTests(unittest.TestCase):
         original = dict(mcpServers=dict(discord_personal=json.loads(self.descriptor.read_text()),
             unrelated=dict(command='untouched', env=dict(fixture='preserve'))), ui='preserve')
         pi.write_text(json.dumps(original))
+        codex = self.home / '.codex/config.toml'
+        codex.parent.mkdir(parents=True)
+        codex_before = b'[mcp_servers.discord_personal]\r\ncommand = "independent-codex-launcher"\r\nargs = ["other-version"]\r\n'
+        codex.write_bytes(codex_before)
         registrar = types.SimpleNamespace(register=Mock())
         with patch.object(adapter, 'active_payload', return_value=False), \
              patch.object(adapter, 'dependency_version', return_value='fixture'), \
@@ -179,6 +183,7 @@ class PackageTests(unittest.TestCase):
         self.assertTrue(Path(new_launcher).is_file())
         migrated['mcpServers']['discord_personal']['args'][-1] = str(self.old)
         self.assertEqual(migrated, original)
+        self.assertEqual(codex.read_bytes(), codex_before)
         self.assertEqual((self.data / 'receipt.json').read_bytes(), b'original private receipt fixture')
         self.assertTrue(self.old.is_file())
         self.assertFalse((Path(result['installation']) / 'auto-reply-settings.json').exists())

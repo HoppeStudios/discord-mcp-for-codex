@@ -12,8 +12,11 @@ An existing reviewed `discord_personal` desktop registration and its pinned Pyth
 runtime/dependencies are required. The package does not download a Python runtime
 or guess account settings. Configure the maintained desktop transport first if
 these prerequisites are absent. Existing receipts remain at their original path.
-Existing Pi, Codex and central registrations are migrated only when they still
-match the reviewed launcher and runtime. Unrelated registrations are preserved.
+Existing Pi and central registrations are migrated only when they still match
+the reviewed launcher and runtime. Hub does not read or synchronize Codex MCP
+registrations. A separately managed Codex registration can keep its own payload
+version; its files must not be retired while it still references them. Unrelated
+registrations and shared chat history are preserved.
 
 A running process referencing the old payload returns a durable `deferred`
 receipt **before any application mutation**. No shared server is killed or
