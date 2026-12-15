@@ -246,6 +246,13 @@ class WindowsUI:
                     win32process.AttachThreadInput(ours, target, False)
         except Exception:
             return False
+        # SetForegroundWindow is asynchronous; the window manager settles a
+        # moment later, so confirm instead of reporting a false negative.
+        import time
+        for _ in range(8):
+            if win32gui.GetForegroundWindow() == before:
+                return True
+            time.sleep(0.05)
         return win32gui.GetForegroundWindow() == before
     @contextlib.contextmanager
     def visible_history(self, state):
